@@ -137,6 +137,16 @@ func (f *Frozen[T]) WithRead(fn func(T) error) error {
 	return err
 }
 
+// Ready returns the monotonic stage bitmask currently marked ready on this
+// cell.
+func (f *Frozen[T]) Ready() uint64 {
+	if f == nil {
+		return 0
+	}
+
+	return f.c.readyBits()
+}
+
 // Snapshot clones the value under a temporary read borrow.
 func (f *Frozen[T]) Snapshot() (T, error) {
 	if f == nil || f.c == nil {
@@ -180,7 +190,7 @@ func (f *Frozen[T]) IntoOwner() (*Owner[T], error) {
 		return nil, err
 	}
 
-	if c.mode != modeFrozen || c.shares != 1 || f.h.borrows != 0 || c.readers != 0 || c.writer {
+	if c.mode != modeFrozen || c.shares != 1 || f.h.borrows != 0 || c.readers != 0 || c.writer || c.pending > 0 {
 		return nil, c.conflictLocked(OpIntoOwner)
 	}
 
@@ -200,7 +210,7 @@ func (f *Frozen[T]) Release() error {
 
 	c := f.c
 
-	value, drop, first, err := c.beginCountedRelease(&f.h, modeFrozen)
+	value, drop, onRelease, first, err := c.beginCountedRelease(&f.h, modeFrozen)
 	if err != nil {
 		return err
 	}
@@ -209,10 +219,7 @@ func (f *Frozen[T]) Release() error {
 		return nil
 	}
 
-	var dropErr error
-	if drop != nil {
-		dropErr = drop(value)
-	}
+	dropErr := runRelease(value, drop, onRelease)
 
 	c.finishDrop(dropErr)
 	runtime.KeepAlive(f)

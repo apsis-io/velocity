@@ -56,6 +56,12 @@ func (o *Owner[T]) Map[U any](fn func(T) (U, error), opts ...Option[U]) (*Owner[
 	c.mu.Lock()
 	value := c.value
 	sourceDrop := c.drop
+
+	var sourceOnRelease func(bool) error
+	if c.sp != nil {
+		sourceOnRelease = c.sp.onRelease
+	}
+
 	c.mu.Unlock()
 
 	// fn runs with no mutex held, per the package invariant that user code
@@ -79,6 +85,10 @@ func (o *Owner[T]) Map[U any](fn func(T) (U, error), opts ...Option[U]) (*Owner[
 	var zero T
 
 	c.value = zero
+	if c.sp != nil {
+		c.sp.onRelease = nil
+	}
+
 	c.mode = modeReleased
 	// The source value's Drop is now chained into the derived cell's; this
 	// cell owns nothing and its net must not fire over it later.
@@ -86,6 +96,10 @@ func (o *Owner[T]) Map[U any](fn func(T) (U, error), opts ...Option[U]) (*Owner[
 	c.mu.Unlock()
 
 	derivedCell := newCell(derived, modeUnique, 0, chainDrop(cfg.drop, sourceDrop, value), cfg.clone)
+	if sourceOnRelease != nil {
+		derivedCell.sp = &spanState{onRelease: sourceOnRelease}
+	}
+
 	armNet(derivedCell)
 
 	return &Owner[U]{c: derivedCell}, nil

@@ -1,2 +1,4 @@
-github.com/apsis-io/nexty v1.3.0 h1:BApl/I3yrpVT2R05EJsm0LjclSZ8Vs5slsqCZ1JIIcM=
-github.com/apsis-io/nexty v1.3.0/go.mod h1:y6HqzvXfgYW6P7M7DmDIs5YxMpI7+325o9u3cj0eh80=
+github.com/apsis-io/nexty v1.4.0 h1:GY+eYdbs8CUfyLi+xIxrI7Ofa6qnenJCHjEZOxaOeaM=
+github.com/apsis-io/nexty v1.4.0/go.mod h1:y6HqzvXfgYW6P7M7DmDIs5YxMpI7+325o9u3cj0eh80=
+github.com/puzpuzpuz/xsync/v4 v4.5.1 h1:now61jd6fUQeohOXOb5+lXwyc8CXSCN4Y43RTITVq30=
+github.com/puzpuzpuz/xsync/v4 v4.5.1/go.mod h1:VJDmTCJMBt8igNxnkQd86r+8KUeN1quSfNKu5bLYFQo=

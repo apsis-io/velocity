@@ -41,6 +41,12 @@ func scopedView[T, R any](c *cell[T], h *handle, mode mode, fn func(T) (R, error
 // scopedMutate runs fn with exclusive mutable access under a write borrow that
 // lasts exactly as long as the call. It backs every Mutate and WithWrite.
 func scopedMutate[T, R any](c *cell[T], h *handle, mode mode, fn func(*T) (R, error)) (R, error) {
+	return scopedMutateAndMark(c, h, mode, 0, fn)
+}
+
+// scopedMutateAndMark is scopedMutate that atomically ORs mark into the cell's
+// readiness mask when fn returns a nil error.
+func scopedMutateAndMark[T, R any](c *cell[T], h *handle, mode mode, mark uint64, fn func(*T) (R, error)) (R, error) {
 	if fn == nil {
 		var zero R
 		return zero, &ProjectionError{Operation: OpUpdate}
@@ -61,14 +67,22 @@ func scopedMutate[T, R any](c *cell[T], h *handle, mode mode, fn func(*T) (R, er
 	}
 
 	c.mu.Unlock()
+
+	var markOnExit uint64
+
 	defer func() {
 		c.mu.Lock()
-		c.endWriteLocked(h)
+		c.endWriteMarkLocked(h, markOnExit)
 		c.mu.Unlock()
 	}()
 	// The writer flag excludes every other access until the deferred end,
 	// so handing out the address is exclusive for exactly that long.
-	return fn(&c.value)
+	res, err := fn(&c.value)
+	if err == nil {
+		markOnExit = mark
+	}
+
+	return res, err
 }
 
 // errOnly adapts an error-only callback to the (R, error) shape.

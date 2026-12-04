@@ -131,6 +131,43 @@ func (s *Shared[T]) WithWrite(fn func(*T) error) error {
 	return err
 }
 
+// Ready returns the monotonic stage bitmask currently marked ready on this
+// cell.
+func (s *Shared[T]) Ready() uint64 {
+	if s == nil {
+		return 0
+	}
+
+	return s.c.readyBits()
+}
+
+// MarkReady ORs bits into this cell's monotonic stage readiness mask, waking
+// any staged spans waiting on those bits.
+func (s *Shared[T]) MarkReady(bits uint64) error {
+	if s == nil || s.c == nil {
+		return &ReleasedError{Operation: OpSpan}
+	}
+
+	return s.c.markReady(&s.h, modeShared, bits)
+}
+
+// MutateAndMark is Mutate that atomically ORs mark into this cell's readiness
+// mask as the write borrow releases when fn returns a nil error.
+func (s *Shared[T]) MutateAndMark[R any](mark uint64, fn func(*T) (R, error)) (R, error) {
+	if s == nil {
+		var zero R
+		return zero, &ReleasedError{Operation: OpBorrowMut}
+	}
+
+	return scopedMutateAndMark(s.c, &s.h, modeShared, mark, fn)
+}
+
+// WithWriteAndMark is MutateAndMark for callbacks that report only an error.
+func (s *Shared[T]) WithWriteAndMark(mark uint64, fn func(*T) error) error {
+	_, err := s.MutateAndMark(mark, errOnly(fn))
+	return err
+}
+
 // Snapshot clones the value under a temporary read borrow.
 func (s *Shared[T]) Snapshot() (T, error) {
 	if s == nil || s.c == nil {
@@ -173,7 +210,7 @@ func (s *Shared[T]) IntoOwner() (*Owner[T], error) {
 		return nil, err
 	}
 
-	if c.mode != modeShared || c.shares != 1 || s.h.borrows != 0 || c.readers != 0 || c.writer {
+	if c.mode != modeShared || c.shares != 1 || s.h.borrows != 0 || c.readers != 0 || c.writer || c.pending > 0 {
 		return nil, c.conflictLocked(OpIntoOwner)
 	}
 
@@ -193,7 +230,7 @@ func (s *Shared[T]) Release() error {
 
 	c := s.c
 
-	value, drop, first, err := c.beginCountedRelease(&s.h, modeShared)
+	value, drop, onRelease, first, err := c.beginCountedRelease(&s.h, modeShared)
 	if err != nil {
 		return err
 	}
@@ -202,10 +239,7 @@ func (s *Shared[T]) Release() error {
 		return nil
 	}
 
-	var dropErr error
-	if drop != nil {
-		dropErr = drop(value)
-	}
+	dropErr := runRelease(value, drop, onRelease)
 
 	c.finishDrop(dropErr)
 	runtime.KeepAlive(s)
@@ -218,36 +252,41 @@ func (s *Shared[T]) Close() error { return s.Release() }
 
 // beginCountedRelease drives release for the reference-counted modes, Shared
 // and Frozen, which differ only in the mode they expect.
-func (c *cell[T]) beginCountedRelease(h *handle, expected mode) (value T, drop func(T) error, first bool, err error) {
+func (c *cell[T]) beginCountedRelease(h *handle, expected mode) (value T, drop func(T) error, onRelease func(bool) error, first bool, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	if h.state == handleMoved || h.state == handleReleased || c.mode == modeReleased {
-		return value, nil, false, nil
+		return value, nil, nil, false, nil
 	}
 
-	if h.borrows != 0 {
-		return value, nil, false, c.conflictLocked(OpRelease)
+	if h.borrows != 0 || h.pending > 0 {
+		return value, nil, nil, false, c.conflictLocked(OpRelease)
 	}
 
 	if c.mode != expected {
-		return value, nil, false, &MovedError{Operation: OpRelease}
+		return value, nil, nil, false, &MovedError{Operation: OpRelease}
 	}
 
 	if c.shares > 1 {
 		h.state = handleReleased
 		c.shares--
 
-		return value, nil, false, nil
+		return value, nil, nil, false, nil
 	}
 
-	if c.readers != 0 || c.writer {
-		return value, nil, false, c.conflictLocked(OpRelease)
+	if c.readers != 0 || c.writer || c.pending > 0 {
+		return value, nil, nil, false, c.conflictLocked(OpRelease)
 	}
 
 	h.state = handleReleased
 	c.shares = 0
+
 	value = c.value
+	if c.sp != nil {
+		onRelease = c.sp.onRelease
+		c.sp.onRelease = nil
+	}
 	// The last handle is going away and the Drop below is the release; the
 	// net's copy of the obligation ends here.
 	c.disarmNetLocked()
@@ -260,7 +299,8 @@ func (c *cell[T]) beginCountedRelease(h *handle, expected mode) (value T, drop f
 	// The last handle going away is terminal for admission, and a queued
 	// MutateAsync waiting on this cell is asleep rather than polling. See the
 	// note in Move.
+	c.abortReadyWaitersLocked(&ReleasedError{Operation: OpSpan})
 	c.changedLocked()
 
-	return value, c.drop, true, nil
+	return value, c.drop, onRelease, true, nil
 }

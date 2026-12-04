@@ -1,7 +1,10 @@
 package ownership
 
 import (
+	"context"
+	"errors"
 	"runtime"
+	"slices"
 
 	"github.com/apsis-io/nexty"
 	"github.com/apsis-io/velocity/traits"
@@ -27,16 +30,30 @@ const (
 // State is a synchronized point-in-time ownership snapshot. It never contains
 // or formats the owned value.
 type State struct {
-	Shared    bool
-	Frozen    bool
-	Sealed    bool
-	Released  bool
-	Moved     bool
-	Readers   int
-	Writer    bool
-	Shares    int
-	Pending   int
-	DropError error
+	Shared       bool
+	Frozen       bool
+	Sealed       bool
+	Released     bool
+	Moved        bool
+	Readers      int
+	Writer       bool
+	Shares       int
+	Pending      int
+	Ready        uint64
+	ReadyWaiters int
+	DropError    error
+}
+
+// spanState holds per-cell span queuing, monotonic stage readiness, and
+// owned-span teardown state. It is allocated lazily on first span or readiness
+// use so plain ownership cells keep their baseline size class and zero extra
+// allocation cost.
+type spanState struct {
+	spanQueue       []*spanEntry
+	spanWriteQueued int
+	ready           uint64
+	readyWaiters    []*readyWaiter
+	onRelease       func(commit bool) error
 }
 
 type cell[T any] struct {
@@ -84,6 +101,8 @@ type cell[T any] struct {
 	// default.
 	wait chan struct{}
 
+	sp *spanState
+
 	drop    traits.Drop[T]
 	clone   traits.Clone[T]
 	dropErr error
@@ -97,7 +116,16 @@ type cell[T any] struct {
 
 type handle struct {
 	state   handleState
+	pending uint32
 	borrows int
+}
+
+func (c *cell[T]) spanStateLocked() *spanState {
+	if c.sp == nil {
+		c.sp = &spanState{}
+	}
+
+	return c.sp
 }
 
 // newCell builds a cell with its lock initialized; every constructor goes
@@ -134,6 +162,11 @@ func (c *cell[T]) stateFor(h *handle) State {
 		Pending:   c.pending,
 		DropError: c.dropErr,
 	}
+	if c.sp != nil {
+		state.Ready = c.sp.ready
+		state.ReadyWaiters = len(c.sp.readyWaiters)
+	}
+
 	if h != nil {
 		state.Moved = h.state == handleMoved
 		state.Released = state.Released || h.state == handleReleased
@@ -188,7 +221,7 @@ func (c *cell[T]) admitReadLocked(h *handle, expected mode) error {
 		return &SealedError{Operation: OpBorrow}
 	}
 
-	if c.writer {
+	if c.writer || (c.sp != nil && c.sp.spanWriteQueued > 0) {
 		return c.conflictLocked(OpBorrow)
 	}
 
@@ -212,7 +245,7 @@ func (c *cell[T]) admitWriteLocked(h *handle, expected mode) error {
 		return &SealedError{Operation: OpBorrowMut}
 	}
 
-	if c.writer || c.readers != 0 {
+	if c.writer || c.readers != 0 || (c.sp != nil && len(c.sp.spanQueue) > 0) {
 		return c.conflictLocked(OpBorrowMut)
 	}
 
@@ -227,11 +260,19 @@ func (c *cell[T]) endReadLocked(h *handle) {
 	c.readers--
 	h.borrows--
 
+	if c.sp != nil {
+		c.grantSpansLocked()
+	}
+
 	c.changedLocked()
 	c.signalDrainedLocked()
 }
 
 func (c *cell[T]) endWriteLocked(h *handle) {
+	c.endWriteMarkLocked(h, 0)
+}
+
+func (c *cell[T]) endWriteMarkLocked(h *handle, markBits uint64) {
 	c.writer = false
 	h.borrows--
 
@@ -239,8 +280,491 @@ func (c *cell[T]) endWriteLocked(h *handle) {
 	// Mutate, MutateAsync, or a WriteBorrow.Update before Release — and the net
 	// drops what the cell owns now.
 	c.syncNetLocked()
+
+	if markBits != 0 {
+		c.markReadyLocked(markBits)
+	}
+
+	if c.sp != nil {
+		c.grantSpansLocked()
+	}
+
 	c.changedLocked()
 	c.signalDrainedLocked()
+}
+
+func (c *cell[T]) readyBits() uint64 {
+	if c == nil {
+		return 0
+	}
+
+	c.mu.Lock()
+
+	var bits uint64
+	if c.sp != nil {
+		bits = c.sp.ready
+	}
+
+	c.mu.Unlock()
+
+	return bits
+}
+
+func (c *cell[T]) markReady(h *handle, expected mode, bits uint64) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if err := c.checkHandle(h, OpSpan); err != nil {
+		return err
+	}
+
+	if c.mode != expected {
+		return &MovedError{Operation: OpSpan}
+	}
+
+	if bits != 0 {
+		c.markReadyLocked(bits)
+	}
+
+	return nil
+}
+
+func (c *cell[T]) markReadyLocked(bits uint64) {
+	sp := c.spanStateLocked()
+	sp.ready |= bits
+
+	if len(sp.readyWaiters) == 0 {
+		return
+	}
+
+	n := 0
+
+	for i, w := range sp.readyWaiters {
+		if (sp.ready & w.need) == w.need {
+			w.done = true
+			w.gate.satisfyOne()
+
+			sp.readyWaiters[i] = nil
+
+			continue
+		}
+
+		sp.readyWaiters[n] = w
+		if n != i {
+			sp.readyWaiters[i] = nil
+		}
+
+		n++
+	}
+
+	if n == 0 {
+		sp.readyWaiters = nil
+	} else {
+		sp.readyWaiters = sp.readyWaiters[:n]
+	}
+}
+
+func (c *cell[T]) abortReadyWaitersLocked(err error) {
+	if c.sp == nil || len(c.sp.readyWaiters) == 0 {
+		return
+	}
+
+	for i, w := range c.sp.readyWaiters {
+		c.sp.readyWaiters[i] = nil
+		w.done = true
+		w.gate.abort(err)
+	}
+
+	c.sp.readyWaiters = nil
+}
+
+// registerReady checks whether this cell already satisfies need; if not, it
+// enrolls a Phase-1 waiter on c.sp.readyWaiters without acquiring or fencing
+// any borrow. Returns (waiter, demanded, err) where demanded is true iff the
+// cell did not yet satisfy need.
+func (c *cell[T]) registerReady(h *handle, expected mode, need uint64, ensureGate func() *readyGate) (*readyWaiter, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if err := c.checkHandle(h, OpSpan); err != nil {
+		return nil, false, err
+	}
+
+	if c.mode != expected {
+		return nil, false, &MovedError{Operation: OpSpan}
+	}
+
+	if c.sealed {
+		return nil, false, &SealedError{Operation: OpSpan}
+	}
+
+	if c.sp != nil && (c.sp.ready&need) == need {
+		return nil, false, nil
+	}
+
+	g := ensureGate()
+	g.remaining.Add(1)
+
+	w := &readyWaiter{
+		gate: g,
+		need: need,
+	}
+
+	sp := c.spanStateLocked()
+	sp.readyWaiters = append(sp.readyWaiters, w)
+
+	return w, true, nil
+}
+
+func (c *cell[T]) unregisterReady(w *readyWaiter) {
+	if w == nil {
+		return
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if w.done || c.sp == nil {
+		return
+	}
+
+	w.done = true
+	if idx := slices.Index(c.sp.readyWaiters, w); idx >= 0 {
+		c.sp.readyWaiters = slices.Delete(c.sp.readyWaiters, idx, idx+1)
+		if len(c.sp.readyWaiters) == 0 {
+			c.sp.readyWaiters = nil
+		}
+	}
+}
+
+// grantSpansLocked hands this cell directly to the head of spanQueue whenever
+// its mode is compatible with the current borrows, before waking any
+// single-cell waiters. Consecutive queued read spans are granted together.
+func (c *cell[T]) grantSpansLocked() {
+	sp := c.sp
+	for len(sp.spanQueue) > 0 {
+		head := sp.spanQueue[0]
+
+		if head.kind == borrowWrite {
+			if c.writer || c.readers != 0 {
+				return
+			}
+
+			c.popSpanHeadLocked()
+
+			sp.spanWriteQueued--
+			c.writer = true
+			head.h.borrows++
+			head.granted = true
+			head.span.grantOne()
+
+			return
+		}
+
+		if c.writer {
+			return
+		}
+
+		c.popSpanHeadLocked()
+		c.readers++
+		head.h.borrows++
+		head.granted = true
+		head.span.grantOne()
+	}
+}
+
+func (c *cell[T]) popSpanHeadLocked() {
+	sp := c.sp
+	sp.spanQueue[0] = nil
+	sp.spanQueue = sp.spanQueue[1:]
+
+	if len(sp.spanQueue) == 0 {
+		sp.spanQueue = nil
+	}
+}
+
+// reserveSpan reserves a multi-cell span entry on this cell into slot. If the
+// cell is compatible and no earlier span is queued, slot is granted immediately
+// without needing a waiter; otherwise ensureWaiter provides the shared
+// spanWaiter, increments its remaining count, and queues slot so arriving
+// single-cell operations cannot jump ahead of it.
+func (c *cell[T]) reserveSpan(h *handle, expected mode, slot *spanEntry, kind borrowKind, ensureWaiter func() *spanWaiter) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if err := c.checkHandle(h, OpSpan); err != nil {
+		return err
+	}
+
+	if c.mode != expected {
+		return &MovedError{Operation: OpSpan}
+	}
+
+	if c.sealed {
+		return &SealedError{Operation: OpSpan}
+	}
+
+	c.pending++
+	h.pending++
+
+	slot.h = h
+	slot.kind = kind
+	slot.active = true
+
+	if c.sp == nil || len(c.sp.spanQueue) == 0 {
+		if kind == borrowWrite && !c.writer && c.readers == 0 {
+			c.writer = true
+			h.borrows++
+			slot.granted = true
+
+			return nil
+		}
+
+		if kind == borrowRead && !c.writer {
+			c.readers++
+			h.borrows++
+			slot.granted = true
+
+			return nil
+		}
+	}
+
+	w := ensureWaiter()
+	w.remaining.Add(1)
+	slot.span = w
+
+	sp := c.spanStateLocked()
+	sp.spanQueue = append(sp.spanQueue, slot)
+
+	if kind == borrowWrite {
+		sp.spanWriteQueued++
+	}
+
+	return nil
+}
+
+// tryReserveSpan attempts an immediate non-queuing span grant for SpanBackfill
+// mode. On conflict it leaves the cell untouched and returns the cell's change
+// broadcast channel along with ErrConflict so the caller can sleep without
+// holding partial cells.
+func (c *cell[T]) tryReserveSpan(h *handle, expected mode, slot *spanEntry, kind borrowKind) (<-chan struct{}, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if err := c.checkHandle(h, OpSpan); err != nil {
+		return nil, err
+	}
+
+	if c.mode != expected {
+		return nil, &MovedError{Operation: OpSpan}
+	}
+
+	if c.sealed {
+		return nil, &SealedError{Operation: OpSpan}
+	}
+
+	if c.sp == nil || len(c.sp.spanQueue) == 0 {
+		if kind == borrowWrite && !c.writer && c.readers == 0 {
+			c.pending++
+			h.pending++
+			c.writer = true
+			h.borrows++
+			slot.h = h
+			slot.kind = kind
+			slot.active = true
+			slot.granted = true
+
+			return nil, nil
+		}
+
+		if kind == borrowRead && !c.writer {
+			c.pending++
+			h.pending++
+			c.readers++
+			h.borrows++
+			slot.h = h
+			slot.kind = kind
+			slot.active = true
+			slot.granted = true
+
+			return nil, nil
+		}
+	}
+
+	return c.waitForChange(), c.conflictLocked(OpSpan)
+}
+
+// releaseSpan ends a span entry whether it was granted, still queued, or
+// already aborted by Seal. When markBits != 0 and the entry held a write
+// borrow, markBits are ORed into the cell's readiness mask atomically with the
+// release.
+func (c *cell[T]) releaseSpan(entry *spanEntry, markBits uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if !entry.active || entry.aborted {
+		return
+	}
+
+	entry.active = false
+
+	if entry.granted {
+		entry.granted = false
+		c.pending--
+		entry.h.pending--
+
+		if entry.kind == borrowWrite {
+			c.endWriteMarkLocked(entry.h, markBits)
+		} else {
+			c.endReadLocked(entry.h)
+		}
+
+		return
+	}
+
+	if c.sp == nil {
+		return
+	}
+
+	sp := c.sp
+	if idx := slices.Index(sp.spanQueue, entry); idx >= 0 {
+		sp.spanQueue = slices.Delete(sp.spanQueue, idx, idx+1)
+		if len(sp.spanQueue) == 0 {
+			sp.spanQueue = nil
+		}
+
+		c.pending--
+		entry.h.pending--
+
+		if entry.kind == borrowWrite {
+			sp.spanWriteQueued--
+		}
+
+		c.grantSpansLocked()
+		c.changedLocked()
+		c.signalDrainedLocked()
+	}
+}
+
+// waitView runs fn under a read borrow, waiting under ctx when the cell is
+// busy or fenced by a pending write span, without spawning a goroutine.
+func waitView[T, R any](ctx context.Context, c *cell[T], h *handle, expected mode, fn func(T) (R, error)) (R, error) {
+	if fn == nil {
+		return zero[R](), &ProjectionError{Operation: OpProject}
+	}
+
+	if ctx == nil {
+		return zero[R](), traits.ErrNilContext
+	}
+
+	if c == nil {
+		return zero[R](), &ReleasedError{Operation: OpBorrow}
+	}
+
+	var value T
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return zero[R](), context.Cause(ctx)
+		}
+
+		c.mu.Lock()
+
+		admitErr := c.admitReadLocked(h, expected)
+		if admitErr == nil {
+			value = c.value
+			c.mu.Unlock()
+
+			break
+		}
+
+		if !errors.Is(admitErr, ErrConflict) {
+			c.mu.Unlock()
+			return zero[R](), admitErr
+		}
+
+		changed := c.waitForChange()
+		c.mu.Unlock()
+
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return zero[R](), context.Cause(ctx)
+		}
+	}
+
+	defer func() {
+		c.mu.Lock()
+		c.endReadLocked(h)
+		c.mu.Unlock()
+	}()
+
+	return fn(value)
+}
+
+// waitMutate runs fn under an exclusive write borrow, waiting under ctx when
+// the cell is busy or fenced by a pending span, without spawning a goroutine.
+func waitMutate[T, R any](ctx context.Context, c *cell[T], h *handle, expected mode, fn func(*T) (R, error)) (R, error) {
+	return waitMutateAndMark(ctx, c, h, expected, 0, fn)
+}
+
+// waitMutateAndMark is waitMutate that atomically ORs mark into the cell's
+// readiness mask when fn returns a nil error.
+func waitMutateAndMark[T, R any](ctx context.Context, c *cell[T], h *handle, expected mode, mark uint64, fn func(*T) (R, error)) (R, error) {
+	if fn == nil {
+		return zero[R](), &ProjectionError{Operation: OpUpdate}
+	}
+
+	if ctx == nil {
+		return zero[R](), traits.ErrNilContext
+	}
+
+	if c == nil {
+		return zero[R](), &ReleasedError{Operation: OpBorrowMut}
+	}
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return zero[R](), context.Cause(ctx)
+		}
+
+		c.mu.Lock()
+
+		admitErr := c.admitWriteLocked(h, expected)
+		if admitErr == nil {
+			c.mu.Unlock()
+			break
+		}
+
+		if !errors.Is(admitErr, ErrConflict) {
+			c.mu.Unlock()
+			return zero[R](), admitErr
+		}
+
+		changed := c.waitForChange()
+		c.mu.Unlock()
+
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return zero[R](), context.Cause(ctx)
+		}
+	}
+
+	var markOnExit uint64
+
+	defer func() {
+		c.mu.Lock()
+		c.endWriteMarkLocked(h, markOnExit)
+		c.mu.Unlock()
+	}()
+
+	res, err := fn(&c.value)
+	if err == nil {
+		markOnExit = mark
+	}
+
+	return res, err
 }
 
 // settlePending drops one submission's count. Called on every path a submitted
@@ -370,10 +894,48 @@ func (c *cell[T]) seal(h *handle) error {
 	}
 
 	c.sealed = true
+
+	// Any multi-cell span still waiting on this cell can never be admitted;
+	// abort it immediately so it rolls back its other reservations instead of
+	// sleeping until its context expires.
+	if c.sp != nil {
+		for i, entry := range c.sp.spanQueue {
+			c.sp.spanQueue[i] = nil
+			entry.aborted = true
+			c.pending--
+			entry.h.pending--
+
+			if entry.kind == borrowWrite {
+				c.sp.spanWriteQueued--
+			}
+
+			entry.span.abort(&SealedError{Operation: OpSpan})
+		}
+
+		c.sp.spanQueue = nil
+		c.abortReadyWaitersLocked(&SealedError{Operation: OpSpan})
+	}
+
 	c.changedLocked()
 	c.signalDrainedLocked()
 
 	return nil
+}
+
+// runRelease runs an opt-in user Drop (if configured) followed by any internal
+// span release hook, joining their errors.
+func runRelease[T any](value T, drop traits.Drop[T], onRelease func(commit bool) error) error {
+	var dropErr error
+	if drop != nil {
+		dropErr = drop(value)
+	}
+
+	var releaseErr error
+	if onRelease != nil {
+		releaseErr = onRelease(dropErr == nil)
+	}
+
+	return errors.Join(dropErr, releaseErr)
 }
 
 func (c *cell[T]) drainedChan() <-chan struct{} {

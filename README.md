@@ -132,6 +132,40 @@ The shapes that pay for themselves:
   result, err := mutation.Await(ctx)     // drain, then:
   err = owner.Release()                  // or owner.Seal() to drop it on purpose
   ```
+- **`Shards` / `ShardMap` / `SpanMut` / `SpanView` / `Span`** coordinate
+  simultaneous ownership of multiple cells — with composable options
+  (`WithNeed`, `WithMark`, `WithBackfill`) and deadlock-free scheduling:
+
+  ```go
+  // Keyed cells (any K comparable — e.g. ChunkPos{X, Y}) with staged pipelines:
+  world, _ := ownership.NewShardMap[ChunkPos, Chunk](
+      ownership.WithShardFactory(func(p ChunkPos) Chunk { return Chunk{Pos: p} }),
+      ownership.WithDemandHook[ChunkPos, Chunk](func(p ChunkPos, need uint64) {
+          terrainQueue.Prioritize(p) // prioritize chunks blocking a downstream span
+      }),
+  )
+  defer world.Close()
+
+  // Terrain worker marks StageTerrain atomically on release:
+  _ = world.WithWriteAndMark(ctx, pos, StageTerrain, generateTerrain)
+
+  // Multi-chunk building span waits without holding/fencing any borrow until
+  // every chunk in its footprint has StageTerrain, then acquires ASAP (or with
+  // WithBackfill to avoid convoys across many overlapping spans) and marks
+  // StageBuildings atomically on commit:
+  err := world.WithSpanWrite(ctx, footprint, placeBuilding,
+      ownership.WithNeed(StageTerrain),
+      ownership.WithMark(StageBuildings),
+      ownership.WithBackfill(3),
+  )
+  ```
+
+  Use `NewShards` for fixed indexed `0..N-1` partitions, `NewSpan(opts...)` with
+  `SpanWriteOwner` / `SpanReadShared` / `SpanReadFrozen` for heterogeneous cell
+  types (`Run`, `RunAsync`, or `Acquire`), or promote any span into a
+  first-class `*Owner` via `OwnSpan` / `OwnSpanMut` / `OwnSpanView` (opt-in
+  `WithDrop`, supports `Move`, `IntoShared`, `Freeze`, `Seal`/`Drained`, `Map`,
+  `Scope`, nested spans, and `lostrelease` tracking).
 
 Model, invariants, and the "when not to use this" list:
 [`docs/ownership.md`](docs/ownership.md). Full API:

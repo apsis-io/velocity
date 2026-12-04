@@ -22,11 +22,17 @@ var notAcquirers = map[string]string{
 	// Pool, Semaphore and Mutex are not themselves releasable — what they
 	// hand out is (Checkout, Permit) — so they never reach this table. The
 	// reverse check below caught them listed here from assumption.
-	"ownership.New":       "constructor",
-	"ownership.Own":       "constructor",
-	"ownership.NewCloser": "constructor",
-	"ownership.NewShared": "constructor",
-	"ownership.NewFrozen": "constructor",
+	"ownership.New":             "constructor",
+	"ownership.Own":             "constructor",
+	"ownership.NewCloser":       "constructor",
+	"ownership.NewShared":       "constructor",
+	"ownership.NewFrozen":       "constructor",
+	"ownership.NewShards":       "constructor",
+	"ownership.NewShardsWith":   "constructor",
+	"ownership.NewShardMap":     "constructor",
+	"ownership.Shards.Cell":     "accessor (owned by Shards)",
+	"ownership.ShardMap.Cell":   "accessor (owned by ShardMap)",
+	"ownership.ShardMap.Lookup": "accessor (owned by ShardMap)",
 
 	// Transfers: an obligation that already existed changes hands. The
 	// analyzer sees the source handle's own acquisition.

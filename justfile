@@ -78,6 +78,7 @@ examples:
 
 fuzz duration="30s":
     go test ./ownership -run '^$' -fuzz '^FuzzOwnershipModel$' -fuzztime {{duration}}
+    go test ./ownership -run '^$' -fuzz '^FuzzSpanModel$' -fuzztime {{duration}}
     go test ./pool -run '^$' -fuzz '^FuzzPoolModel$' -fuzztime {{duration}}
     go test ./async -run '^$' -fuzz '^FuzzErrGroupModel$' -fuzztime {{duration}}
     go test ./async -run '^$' -fuzz '^FuzzSyncModel$' -fuzztime {{duration}}

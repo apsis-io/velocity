@@ -125,10 +125,13 @@ const (
 // and method or function names that hand out a handle as their first result.
 var acquirers = map[string]map[string][]string{
 	ownershipPath: {
-		"Owner":  {"Borrow", "BorrowMut"},
-		"Shared": {"Borrow", "BorrowMut", "Clone"},
-		"Frozen": {"Borrow", "Clone"},
-		"":       {"NewLease"},
+		"Owner":    {"Borrow", "BorrowMut"},
+		"Shared":   {"Borrow", "BorrowMut", "Clone"},
+		"Frozen":   {"Borrow", "Clone"},
+		"Span":     {"Acquire"},
+		"Shards":   {"OwnSpanMut", "OwnSpanView"},
+		"ShardMap": {"Delete", "OwnSpanMut", "OwnSpanView"},
+		"":         {"NewLease", "OwnSpan", "OwnSpanMut", "OwnSpanView"},
 	},
 	poolPath: {
 		"Pool": {"Get"},

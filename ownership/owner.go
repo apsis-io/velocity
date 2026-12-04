@@ -166,6 +166,44 @@ func (o *Owner[T]) WithWrite(fn func(*T) error) error {
 	return err
 }
 
+// Ready returns the monotonic stage bitmask currently marked ready on this
+// cell.
+func (o *Owner[T]) Ready() uint64 {
+	if o == nil {
+		return 0
+	}
+
+	return o.c.readyBits()
+}
+
+// MarkReady ORs bits into this cell's monotonic stage readiness mask,
+// immediately waking any staged spans whose prerequisites on this cell are now
+// satisfied.
+func (o *Owner[T]) MarkReady(bits uint64) error {
+	if o == nil || o.c == nil {
+		return &ReleasedError{Operation: OpSpan}
+	}
+
+	return o.c.markReady(&o.h, modeUnique, bits)
+}
+
+// MutateAndMark is Mutate that atomically ORs mark into this cell's readiness
+// mask as the write borrow releases when fn returns a nil error.
+func (o *Owner[T]) MutateAndMark[R any](mark uint64, fn func(*T) (R, error)) (R, error) {
+	if o == nil {
+		var zero R
+		return zero, &ReleasedError{Operation: OpBorrowMut}
+	}
+
+	return scopedMutateAndMark(o.c, &o.h, modeUnique, mark, fn)
+}
+
+// WithWriteAndMark is MutateAndMark for callbacks that report only an error.
+func (o *Owner[T]) WithWriteAndMark(mark uint64, fn func(*T) error) error {
+	_, err := o.MutateAndMark(mark, errOnly(fn))
+	return err
+}
+
 // Snapshot clones the value under a temporary read borrow.
 func (o *Owner[T]) Snapshot() (T, error) {
 	if o == nil || o.c == nil {
@@ -243,6 +281,11 @@ func (o *Owner[T]) Detach() (T, error) {
 		return zero, err
 	}
 
+	if c.sp != nil && c.sp.onRelease != nil {
+		var zero T
+		return zero, &SpanError{Operation: OpDetach, Cause: ErrSpanDetach}
+	}
+
 	if c.mode != modeUnique || o.h.borrows != 0 || c.readers != 0 || c.writer || c.pending > 0 {
 		var zero T
 		return zero, c.conflictLocked(OpDetach)
@@ -295,7 +338,7 @@ func (o *Owner[T]) Release() error {
 
 	c := o.c
 
-	value, drop, first, err := c.beginOwnerRelease(&o.h)
+	value, drop, onRelease, first, err := c.beginOwnerRelease(&o.h)
 	if err != nil {
 		return err
 	}
@@ -304,10 +347,7 @@ func (o *Owner[T]) Release() error {
 		return nil
 	}
 
-	var dropErr error
-	if drop != nil {
-		dropErr = drop(value)
-	}
+	dropErr := runRelease(value, drop, onRelease)
 
 	c.finishDrop(dropErr)
 	runtime.KeepAlive(o)
@@ -318,16 +358,16 @@ func (o *Owner[T]) Release() error {
 // Close is an exact alias of Release.
 func (o *Owner[T]) Close() error { return o.Release() }
 
-func (c *cell[T]) beginOwnerRelease(h *handle) (value T, drop func(T) error, first bool, err error) {
+func (c *cell[T]) beginOwnerRelease(h *handle) (value T, drop func(T) error, onRelease func(bool) error, first bool, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	if h.state == handleMoved || h.state == handleReleased || c.mode == modeReleased {
-		return value, nil, false, nil
+		return value, nil, nil, false, nil
 	}
 
 	if h.borrows != 0 || c.readers != 0 || c.writer {
-		return value, nil, false, c.conflictLocked(OpRelease)
+		return value, nil, nil, false, c.conflictLocked(OpRelease)
 	}
 
 	// A submitted mutation that has not been admitted is work this cell has
@@ -337,11 +377,16 @@ func (c *cell[T]) beginOwnerRelease(h *handle) (value T, drop func(T) error, fir
 	// has already been handed a Future for. Refusing makes it the caller's
 	// decision: await the mutation and release, or Seal to drop it deliberately.
 	if c.pending > 0 {
-		return value, nil, false, c.conflictLocked(OpRelease)
+		return value, nil, nil, false, c.conflictLocked(OpRelease)
 	}
 
 	h.state = handleReleased
+
 	value = c.value
+	if c.sp != nil {
+		onRelease = c.sp.onRelease
+		c.sp.onRelease = nil
+	}
 	// The Drop below is the release; the net's copy of the obligation ends
 	// here, disarmed before anything observable changes.
 	c.disarmNetLocked()
@@ -350,6 +395,7 @@ func (c *cell[T]) beginOwnerRelease(h *handle) (value T, drop func(T) error, fir
 	// asleep rather than polling — so without the wake it sleeps until its
 	// context ends and then reports the context's cause, which is a different
 	// failure from the one that happened. See the note in Move.
+	c.abortReadyWaitersLocked(&ReleasedError{Operation: OpSpan})
 	c.changedLocked()
 
 	var zero T
@@ -357,7 +403,7 @@ func (c *cell[T]) beginOwnerRelease(h *handle) (value T, drop func(T) error, fir
 	c.value = zero
 	c.mode = modeReleased
 
-	return value, c.drop, true, nil
+	return value, c.drop, onRelease, true, nil
 }
 
 func (c *cell[T]) finishDrop(err error) {

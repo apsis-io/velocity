@@ -86,6 +86,119 @@ func (o *Owner[T]) WithWriteAsync(ctx context.Context, fn func(*T) error) *trait
 	return o.MutateAsync(ctx, errOnly(fn))
 }
 
+// ViewAsync is View with the work moved to its own goroutine and with admission
+// queued rather than refused: the read borrow is waited for under ctx, and the
+// Future reports the outcome once the callback has run.
+//
+// Like MutateAsync, queued reads yield to pending write spans so multi-cell
+// spans are never starved by a stream of readers.
+func (o *Owner[T]) ViewAsync[R any](ctx context.Context, fn func(T) (R, error)) *traits.Future[R] {
+	f := traits.NewFuture[R]()
+
+	switch {
+	case fn == nil:
+		f.Complete(zero[R](), &ProjectionError{Operation: OpProject})
+		return f
+
+	case o == nil || o.c == nil:
+		f.Complete(zero[R](), &ReleasedError{Operation: OpBorrow})
+		return f
+
+	case ctx == nil:
+		f.Complete(zero[R](), traits.ErrNilContext)
+		return f
+	}
+
+	o.c.mu.Lock()
+	o.c.pending++
+	o.c.mu.Unlock()
+
+	go o.viewAsync(ctx, f, fn)
+
+	return f
+}
+
+// WithReadAsync is ViewAsync for callbacks that report only an error.
+func (o *Owner[T]) WithReadAsync(ctx context.Context, fn func(T) error) *traits.Future[struct{}] {
+	return o.ViewAsync(ctx, errOnly(fn))
+}
+
+func (o *Owner[T]) viewAsync[R any](ctx context.Context, f *traits.Future[R], fn func(T) (R, error)) {
+	c := o.c
+
+	for {
+		if err := ctx.Err(); err != nil {
+			c.settlePending()
+			f.Complete(zero[R](), context.Cause(ctx))
+
+			return
+		}
+
+		c.mu.Lock()
+
+		admitErr := c.admitReadLocked(&o.h, modeUnique)
+		if admitErr == nil {
+			value := c.value
+			c.mu.Unlock()
+
+			var (
+				r        R
+				err      error
+				panicked any
+				returned bool
+			)
+
+			func() {
+				defer func() {
+					if v := recover(); v != nil {
+						panicked = v
+					}
+
+					c.mu.Lock()
+					c.pending--
+					c.endReadLocked(&o.h)
+					c.mu.Unlock()
+
+					switch {
+					case panicked != nil:
+						f.Complete(zero[R](), &traits.Panic{Value: panicked, Stack: debug.Stack()})
+
+					case !returned:
+						f.Complete(zero[R](), traits.ErrCallbackExit)
+
+					default:
+						f.Complete(r, err)
+					}
+				}()
+
+				r, err = fn(value)
+				returned = true
+			}()
+
+			return
+		}
+
+		changed := c.waitForChange()
+		c.mu.Unlock()
+
+		if !errors.Is(admitErr, ErrConflict) {
+			c.settlePending()
+			f.Complete(zero[R](), admitErr)
+
+			return
+		}
+
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			c.settlePending()
+			f.Complete(zero[R](), context.Cause(ctx))
+
+			return
+		}
+	}
+}
+
 // mutateAsync waits for the write borrow, then runs fn, and resolves f either
 // way. The loop is the whole of the queue: try to be admitted, and on a
 // conflict wait for the cell to say something moved.

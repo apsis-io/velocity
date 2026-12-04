@@ -30,8 +30,11 @@ var (
 	// wrote `_ = scope.OnRelease(...)` three times, on the reasoning that a
 	// fresh scope cannot fail — and one of those three is a lock file
 	// descriptor whose release nobody would perform again.
-	ErrScopeClosed = errors.New("ownership scope closed; the resource was NOT enrolled and Close will not release it")
-	ErrSealed      = errors.New("ownership sealed")
+	ErrScopeClosed   = errors.New("ownership scope closed; the resource was NOT enrolled and Close will not release it")
+	ErrSealed        = errors.New("ownership sealed")
+	ErrDuplicateCell = errors.New("duplicate cell in span")
+	ErrInvalidRange  = errors.New("invalid shard index or range")
+	ErrSpanDetach    = errors.New("cannot detach an owned span; release it to free underlying cells")
 )
 
 type Operation string
@@ -52,6 +55,7 @@ const (
 	OpProject    Operation = "project"
 	OpUpdate     Operation = "update"
 	OpSnapshot   Operation = "snapshot"
+	OpSpan       Operation = "span"
 )
 
 // ConflictError describes the state that rejected an operation.
@@ -118,3 +122,15 @@ type ProjectionError struct{ Operation Operation }
 
 func (e *ProjectionError) Error() string { return fmt.Sprintf("%s: %v", e.Operation, ErrProjection) }
 func (e *ProjectionError) Unwrap() error { return ErrProjection }
+
+// SpanError identifies a rejected multi-cell span or shard index operation.
+type SpanError struct {
+	Operation Operation
+	Cause     error
+}
+
+func (e *SpanError) Error() string {
+	return fmt.Sprintf("%s: %v", e.Operation, e.Cause)
+}
+
+func (e *SpanError) Unwrap() error { return e.Cause }
