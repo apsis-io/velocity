@@ -5,7 +5,6 @@ import (
 	"errors"
 	"github.com/apsis-io/nexty"
 	"slices"
-	"sync/atomic"
 	"time"
 
 	"github.com/apsis-io/velocity/traits"
@@ -66,7 +65,7 @@ func (r *Runner) Map[T, R any](ctx context.Context, items []T, fn func(context.C
 	hook := r.hooks.OnTaskComplete
 
 	var (
-		next     atomic.Int64
+		next     nexty.Int64
 		failures itemErrors
 		wg       nexty.WaitGroup
 	)

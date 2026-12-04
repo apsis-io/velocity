@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sync/atomic"
 
+	"github.com/apsis-io/nexty"
 	"github.com/apsis-io/velocity/traits"
 	"github.com/puzpuzpuz/xsync/v4"
 )
@@ -103,7 +103,7 @@ type ShardMap[K comparable, T any] struct {
 	factory  func(K) T
 	cellCfg  config[T]
 	onDemand func(K, uint64)
-	closed   atomic.Bool
+	closed   nexty.Bool
 }
 
 // NewShardMap constructs a ShardMap with the given options.

@@ -3,7 +3,6 @@ package pool
 import (
 	"context"
 	"errors"
-	"sync/atomic"
 	"time"
 
 	"github.com/apsis-io/nexty"
@@ -46,10 +45,10 @@ type Pool[T any] struct {
 	// The lifecycle counters Stats reports. Atomics because Get and put are
 	// the hot paths they measure — a counter that cost a lock on the path
 	// it measures would distort the number it reports.
-	created      atomic.Uint64 // constructed resources (pool misses)
-	passesServed atomic.Uint64 // checkouts handed out
-	retired      atomic.Uint64 // resources destroyed
-	failedPasses atomic.Uint64 // checkouts discarded by the caller
+	created      nexty.Uint64 // constructed resources (pool misses)
+	passesServed nexty.Uint64 // checkouts handed out
+	retired      nexty.Uint64 // resources destroyed
+	failedPasses nexty.Uint64 // checkouts discarded by the caller
 }
 
 // New validates cfg and returns an empty pool. Resources are made on demand.
@@ -141,8 +140,8 @@ type Checkout[T any] struct {
 	p *Pool[T]
 	// discard points at flag, or at the original handle's flag after a Move,
 	// so the release handler and every handle agree on it.
-	discard *atomic.Bool
-	flag    atomic.Bool
+	discard *nexty.Bool
+	flag    nexty.Bool
 }
 
 // ReleaseLease is the Checkout's LeaseHandler half: the Lease calls it with

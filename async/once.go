@@ -2,7 +2,6 @@ package async
 
 import (
 	"context"
-	"sync/atomic"
 
 	"github.com/apsis-io/nexty"
 	"github.com/apsis-io/velocity/traits"
@@ -34,7 +33,7 @@ func OnceValues[T1, T2 any](f func() (T1, T2)) func() (T1, T2) {
 // subsequent callers receive the same Future without blocking if they use
 // Future.Try or Future.OnComplete, or wait under their own context via Await.
 type OnceFuture[T any] struct {
-	fut atomic.Pointer[traits.Future[T]]
+	fut nexty.Pointer[traits.Future[T]]
 }
 
 // Resolve starts fn on the first call and returns the shared Future[T].

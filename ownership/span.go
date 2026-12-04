@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"runtime/debug"
 	"slices"
-	"sync/atomic"
 
 	"github.com/apsis-io/nexty"
 	"github.com/apsis-io/velocity/traits"
@@ -123,7 +122,7 @@ func WithBackfill(maxSkips int) SpanOption {
 var spanRegMu nexty.Mutex
 
 type readyGate struct {
-	remaining atomic.Int32
+	remaining nexty.Int32
 	ready     chan struct{}
 	aborted   chan struct{}
 	abortOnce nexty.Once
@@ -150,7 +149,7 @@ type readyWaiter struct {
 }
 
 type spanWaiter struct {
-	remaining atomic.Int32
+	remaining nexty.Int32
 	ready     chan struct{}
 	aborted   chan struct{}
 	abortOnce nexty.Once

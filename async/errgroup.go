@@ -6,7 +6,6 @@ import (
 	"github.com/apsis-io/nexty"
 	"runtime/debug"
 	"slices"
-	"sync/atomic"
 	"time"
 
 	"github.com/apsis-io/velocity/traits"
@@ -49,7 +48,7 @@ type ErrGroup struct {
 	permits chan struct{} // nil when unlimited
 
 	wg      nexty.WaitGroup
-	started atomic.Int64
+	started nexty.Int64
 
 	mu       nexty.Mutex
 	errs     []indexedErr
