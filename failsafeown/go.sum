@@ -1,7 +1,7 @@
 github.com/apsis-io/nexty v1.4.0 h1:GY+eYdbs8CUfyLi+xIxrI7Ofa6qnenJCHjEZOxaOeaM=
 github.com/apsis-io/nexty v1.4.0/go.mod h1:y6HqzvXfgYW6P7M7DmDIs5YxMpI7+325o9u3cj0eh80=
-github.com/apsis-io/velocity v0.16.0 h1:/+1urq+yJF1OJ1NNMmUUqL44SZRxGDJ/fahDv3IaFvI=
-github.com/apsis-io/velocity v0.16.0/go.mod h1:LuCOlBhNiWEAjQj8iyhJwxqlF5xo/9moDb4lLCktgyI=
+github.com/apsis-io/velocity v0.17.0 h1:ZUm0KtGf4ZgdC2tfkcTNpcjy2zcEVVXXZGsz4E9X6ag=
+github.com/apsis-io/velocity v0.17.0/go.mod h1:ggrcYXDtr0zV1B+1Gc9Q9YAca8xs13j3V3Ei5NCR7jc=
 github.com/bits-and-blooms/bitset v1.30.0 h1:6hfTqCR1/asc49NZlk4RR/X+IFGcl75YlV2AvKesMCk=
 github.com/bits-and-blooms/bitset v1.30.0/go.mod h1:7hO7Gc7Pp1vODcmWvKMRA9BNmbv6a/7QIWpPxHddWR8=
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
@@ -12,6 +12,8 @@ github.com/influxdata/tdigest v0.0.1 h1:XpFptwYmnEKUqmkcDjrzffswZ3nvNeevbUSLPP/Z
 github.com/influxdata/tdigest v0.0.1/go.mod h1:Z0kXnxzbTC2qrx4NaIzYkE1k66+6oEDQTvL95hQFh5Y=
 github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
+github.com/puzpuzpuz/xsync/v4 v4.5.1 h1:now61jd6fUQeohOXOb5+lXwyc8CXSCN4Y43RTITVq30=
+github.com/puzpuzpuz/xsync/v4 v4.5.1/go.mod h1:VJDmTCJMBt8igNxnkQd86r+8KUeN1quSfNKu5bLYFQo=
 github.com/stretchr/testify v1.11.1 h1:7s2iGBzp5EwR7/aIZr8ao5+dra3wiQyKjjFuvgVKu7U=
 github.com/stretchr/testify v1.11.1/go.mod h1:wZwfW3scLgRK+23gO65QZefKpKQRnfz6sD981Nm4B6U=
 golang.org/x/net v0.28.0 h1:a9JDOJc5GMUJ0+UDqmLT86WiEy7iWyIhz8gz8E4e5hE=
