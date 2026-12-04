@@ -2,7 +2,7 @@ module github.com/apsis-io/velocity/teleos
 
 go 1.27.0
 
-require github.com/apsis-io/velocity v0.17.0
+require github.com/apsis-io/velocity v0.17.1
 
 require (
 	github.com/apsis-io/nexty v1.4.0 // indirect
