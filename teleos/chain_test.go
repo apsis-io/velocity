@@ -303,6 +303,7 @@ func TestChainDesiredRepairsInPlaceDriftRootToLeaf(t *testing.T) {
 					if !w.wantNet {
 						return []string{"DELETE_NET"}
 					}
+
 					return []string{"CONFIGURE_NET"}
 				},
 			),
@@ -316,6 +317,7 @@ func TestChainDesiredRepairsInPlaceDriftRootToLeaf(t *testing.T) {
 					if !w.wantProc {
 						return []string{"STOP_PROC"}
 					}
+
 					return []string{"RELOAD_PROC"}
 				},
 			),
@@ -325,6 +327,7 @@ func TestChainDesiredRepairsInPlaceDriftRootToLeaf(t *testing.T) {
 	// Both links exist and remain desired, and both have in-place drift:
 	// root (CONFIGURE_NET) must run before leaf (RELOAD_PROC).
 	w := driftWorld{hasNet: true, wantNet: true, hasProc: true, wantProc: true}
+
 	done, want := chain(w)
 	if done || !slices.Equal(want, []string{"CONFIGURE_NET"}) {
 		t.Fatalf("first pass = (%v, %v), want CONFIGURE_NET (root-to-leaf drift repair)", done, want)

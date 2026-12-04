@@ -22,6 +22,7 @@ func ExampleTable_Dispatch() {
 	_ = table.Register(opPrint, func(_ struct{}, inst opcodes.Instruction, in *inFrame, out *outFrame) error {
 		out.Sum = in.Base + inst.A
 		fmt.Println("printed", out.Sum)
+
 		return nil
 	})
 

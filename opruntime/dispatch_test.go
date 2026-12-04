@@ -45,6 +45,7 @@ func TestTableDispatch(t *testing.T) {
 		if err := table.Register(opDemo, func(_ struct{}, inst opcodes.Instruction, in *demoIn, out *demoOut) error {
 			got = inst
 			out.Y = in.X + int(inst.A)
+
 			return nil
 		}); err != nil {
 			t.Fatalf("Register: %v", err)

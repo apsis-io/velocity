@@ -166,13 +166,13 @@ func Converge[S, E any](policy Policy, invariants ...Invariant[S, E]) Invariant[
 }
 
 var (
-	ErrDuplicateNode      = errors.New("teleos: duplicate DAG node")
-	ErrUnknownNode        = errors.New("teleos: edge references unknown DAG node")
-	ErrInvalidEdgeOutcome = errors.New("teleos: edge outcome must be on_success, on_failure, or on_always")
-	ErrNilNodeCheck       = errors.New("teleos: DAG node has nil check")
-	ErrCycle              = errors.New("teleos: DAG contains cycle")
+	ErrDuplicateNode       = errors.New("teleos: duplicate DAG node")
+	ErrUnknownNode         = errors.New("teleos: edge references unknown DAG node")
+	ErrInvalidEdgeOutcome  = errors.New("teleos: edge outcome must be on_success, on_failure, or on_always")
+	ErrNilNodeCheck        = errors.New("teleos: DAG node has nil check")
+	ErrCycle               = errors.New("teleos: DAG contains cycle")
 	ErrConvergeAllDeadlock = errors.New("teleos: converge:ALL join depends on mutually exclusive divergent branches")
-	ErrUncoveredFailure   = errors.New("teleos: divergent non-pure node misses on_failure or on_always handler")
+	ErrUncoveredFailure    = errors.New("teleos: divergent non-pure node misses on_failure or on_always handler")
 )
 
 // DAGNode is one step in a divergent/convergent workflow DAG.
@@ -260,12 +260,14 @@ func (d DAG[S, E]) topoOrder() ([]int, error) {
 	}
 
 	order := make([]int, 0, n)
+
 	for head := 0; head < len(queue); head++ {
 		u := queue[head]
 		order = append(order, u)
 
 		for _, e := range outEdges[u] {
 			v := idxByID[e.To]
+
 			inDeg[v]--
 			if inDeg[v] == 0 {
 				queue = append(queue, v)
@@ -285,6 +287,7 @@ func (d DAG[S, E]) topoOrder() ([]int, error) {
 		}
 
 		var hasSuccess, hasFailureOrAlways bool
+
 		for _, e := range outEdges[i] {
 			switch e.On {
 			case OutcomeSuccess:
@@ -303,8 +306,10 @@ func (d DAG[S, E]) topoOrder() ([]int, error) {
 	// along single-incoming-edge chains; if a ConvergeAll node requires both
 	// OutcomeSuccess and OutcomeFailure from the same upstream node, it can never fire.
 	guards := make([]map[int]Outcome, n)
+
 	for _, u := range order {
 		node := d.Nodes[u]
+
 		ins := inEdges[u]
 		if len(ins) == 0 {
 			continue
@@ -313,6 +318,7 @@ func (d DAG[S, E]) topoOrder() ([]int, error) {
 		switch node.Policy {
 		case ConvergeAll:
 			merged := make(map[int]Outcome)
+
 			for _, e := range ins {
 				p := idxByID[e.From]
 				if err := mergeGuard(merged, p, e.On, node.ID, d.Nodes); err != nil {
@@ -333,6 +339,7 @@ func (d DAG[S, E]) topoOrder() ([]int, error) {
 			if len(ins) == 1 {
 				e := ins[0]
 				p := idxByID[e.From]
+
 				g := make(map[int]Outcome, len(guards[p])+1)
 				for k, v := range guards[p] {
 					g[k] = v
@@ -361,6 +368,7 @@ func mergeGuard[S, E any](merged map[int]Outcome, src int, req Outcome, joinID s
 	}
 
 	merged[src] = req
+
 	return nil
 }
 
@@ -384,6 +392,7 @@ func (d DAG[S, E]) Invariant() (Invariant[S, E], error) {
 	}
 
 	n := len(d.Nodes)
+
 	idxByID := make(map[string]int, n)
 	for i, node := range d.Nodes {
 		idxByID[node.ID] = i
@@ -395,6 +404,7 @@ func (d DAG[S, E]) Invariant() (Invariant[S, E], error) {
 	}
 
 	inEdges := make([][]indexedEdge, n)
+
 	for _, e := range d.Edges {
 		v := idxByID[e.To]
 		inEdges[v] = append(inEdges[v], indexedEdge{from: idxByID[e.From], on: e.On})
@@ -411,6 +421,7 @@ func (d DAG[S, E]) Invariant() (Invariant[S, E], error) {
 
 		for _, u := range order {
 			ins := inEdges[u]
+
 			var run bool
 
 			if len(ins) == 0 {
@@ -419,6 +430,7 @@ func (d DAG[S, E]) Invariant() (Invariant[S, E], error) {
 				switch nodes[u].Policy {
 				case ConvergeAll:
 					run = true
+
 					for _, e := range ins {
 						if !eligible[e.from] || !edgeMatches(outcomes[e.from], e.on) {
 							run = false
@@ -436,10 +448,13 @@ func (d DAG[S, E]) Invariant() (Invariant[S, E], error) {
 					// Fires once at least one predecessor was eligible and every
 					// eligible predecessor has settled (not Pending).
 					var anyEligible bool
+
 					allSettled := true
+
 					for _, e := range ins {
 						if eligible[e.from] {
 							anyEligible = true
+
 							if outcomes[e.from] == OutcomePending {
 								allSettled = false
 								break
@@ -457,9 +472,11 @@ func (d DAG[S, E]) Invariant() (Invariant[S, E], error) {
 
 			eligible[u] = true
 			out, w := nodes[u].Check(state)
+
 			outcomes[u] = out
 			if out == OutcomePending {
 				done = false
+
 				want = append(want, w...)
 			}
 		}

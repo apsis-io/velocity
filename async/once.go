@@ -34,8 +34,7 @@ func OnceValues[T1, T2 any](f func() (T1, T2)) func() (T1, T2) {
 // subsequent callers receive the same Future without blocking if they use
 // Future.Try or Future.OnComplete, or wait under their own context via Await.
 type OnceFuture[T any] struct {
-	state atomic.Int32
-	fut   atomic.Pointer[traits.Future[T]]
+	fut atomic.Pointer[traits.Future[T]]
 }
 
 // Resolve starts fn on the first call and returns the shared Future[T].

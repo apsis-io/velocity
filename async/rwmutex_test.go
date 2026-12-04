@@ -351,18 +351,24 @@ func TestRWMutexCancelledWriterWakesQueuedReadersWhileReaderHoldsLock(t *testing
 	writerDone := make(chan error, 1)
 
 	go func() {
-		_, lerr := mu.Lock(wCtx)
+		p, lerr := mu.Lock(wCtx)
+		if lerr == nil {
+			p.Release()
+		}
+
 		writerDone <- lerr
 	}()
 
 	// Wait until Writer 1 is registered as waiting (TryRLock reports false).
 	deadline := time.After(5 * time.Second)
+
 	for {
 		if p, ok := mu.TryRLock(); !ok {
 			break
 		} else {
 			p.Release()
 		}
+
 		select {
 		case <-deadline:
 			t.Fatal("writer never blocked on Lock")
@@ -372,12 +378,14 @@ func TestRWMutexCancelledWriterWakesQueuedReadersWhileReaderHoldsLock(t *testing
 
 	// Reader 2 now calls RLock and queues behind Writer 1.
 	r2Acquired := make(chan *async.Permit, 1)
+
 	go func() {
 		p, rerr := mu.RLock(ctx)
 		if rerr != nil {
 			t.Error(rerr)
 			return
 		}
+
 		r2Acquired <- p
 	}()
 

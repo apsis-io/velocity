@@ -154,7 +154,9 @@ func (q *Queue[T]) TryPop() (value T, ok bool, closed bool) {
 
 	if len(q.buf) > 0 {
 		v := q.buf[0]
+
 		var zero T
+
 		q.buf[0] = zero
 		q.buf = q.buf[1:]
 		q.admitParkedProducerLocked()
@@ -165,6 +167,7 @@ func (q *Queue[T]) TryPop() (value T, ok bool, closed bool) {
 
 	for len(q.pushW) > 0 {
 		pw := q.pushW[0]
+
 		q.pushW = q.pushW[1:]
 		if pw.fut.Complete(struct{}{}, nil) {
 			q.mu.Unlock()
@@ -188,7 +191,9 @@ func (q *Queue[T]) PopAsync() *traits.Future[PopResult[T]] {
 
 	if len(q.buf) > 0 {
 		v := q.buf[0]
+
 		var zero T
+
 		q.buf[0] = zero
 		q.buf = q.buf[1:]
 		q.admitParkedProducerLocked()
@@ -199,6 +204,7 @@ func (q *Queue[T]) PopAsync() *traits.Future[PopResult[T]] {
 
 	for len(q.pushW) > 0 {
 		pw := q.pushW[0]
+
 		q.pushW = q.pushW[1:]
 		if pw.fut.Complete(struct{}{}, nil) {
 			q.mu.Unlock()
@@ -283,6 +289,7 @@ func (q *Queue[T]) Close() {
 			v := q.buf[0]
 			if w.Complete(PopResult[T]{Value: v, Ok: true}, nil) {
 				var zero T
+
 				q.buf[0] = zero
 				q.buf = q.buf[1:]
 			}
@@ -320,6 +327,7 @@ func (q *Queue[T]) deliverToParkedConsumerLocked(v T) bool {
 		w := q.nextW[0]
 		q.nextW[0] = nil
 		q.nextW = q.nextW[1:]
+
 		if w.Complete(PopResult[T]{Value: v, Ok: true}, nil) {
 			return true
 		}
@@ -336,6 +344,7 @@ func (q *Queue[T]) admitParkedProducerLocked() {
 	for len(q.pushW) > 0 && len(q.buf) < q.cap {
 		pw := q.pushW[0]
 		q.pushW[0] = pushWaiter[T]{}
+
 		q.pushW = q.pushW[1:]
 		if pw.fut.Complete(struct{}{}, nil) {
 			q.buf = append(q.buf, pw.val)

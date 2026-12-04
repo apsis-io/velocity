@@ -719,6 +719,7 @@ func TestCloseDuringNewCountsCreatedAndRetired(t *testing.T) {
 		New: func(context.Context) (string, error) {
 			close(inNew)
 			<-releaseNew
+
 			return "r", nil
 		},
 		Max:   1,
@@ -729,15 +730,22 @@ func TestCloseDuringNewCountsCreatedAndRetired(t *testing.T) {
 	}
 
 	getErr := make(chan error, 1)
+
 	go func() {
-		_, gerr := p.Get(context.Background())
+		c, gerr := p.Get(context.Background())
+		if gerr == nil {
+			_ = c.Release()
+		}
+
 		getErr <- gerr
 	}()
 
 	<-inNew
+
 	if err := p.Close(); err != nil {
 		t.Fatal(err)
 	}
+
 	close(releaseNew)
 
 	if err := <-getErr; !errors.Is(err, pool.ErrClosed) {

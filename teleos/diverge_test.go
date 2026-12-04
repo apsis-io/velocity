@@ -25,9 +25,11 @@ func TestDivergeAndConvergeCombinators(t *testing.T) {
 		if s.buildFailed {
 			return teleos.OutcomeFailure, nil
 		}
+
 		if s.buildDone {
 			return teleos.OutcomeSuccess, nil
 		}
+
 		return teleos.OutcomePending, []string{"build"}
 	}
 
@@ -137,9 +139,11 @@ func TestDAGValidationAndExecution(t *testing.T) {
 					if s.buildFailed {
 						return teleos.OutcomeFailure, nil
 					}
+
 					if s.buildDone {
 						return teleos.OutcomeSuccess, nil
 					}
+
 					return teleos.OutcomePending, []string{"build"}
 				},
 			},
@@ -209,16 +213,21 @@ func TestDAGValidationAndExecution(t *testing.T) {
 	if err != nil {
 		t.Fatalf("teleos.New failed: %v", err)
 	}
+
 	st := wfState{}
+
 	var trace []string
+
 	for {
 		rep := engine.Step(st)
 		if rep.Status == teleos.Converged {
 			break
 		}
+
 		if rep.Status != teleos.Frontier {
 			t.Fatalf("unexpected status %s", rep.Status)
 		}
+
 		for _, eff := range rep.Want {
 			trace = append(trace, eff)
 			switch eff {
@@ -235,10 +244,12 @@ func TestDAGValidationAndExecution(t *testing.T) {
 			}
 		}
 	}
+
 	wantTrace := []string{"build", "unit", "lint", "deploy", "notify"}
 	if len(trace) != len(wantTrace) {
 		t.Fatalf("success trace=%v, want %v", trace, wantTrace)
 	}
+
 	for i := range wantTrace {
 		if trace[i] != wantTrace[i] {
 			t.Fatalf("success trace[%d]=%q, want %q (full=%v)", i, trace[i], wantTrace[i], trace)
@@ -247,16 +258,20 @@ func TestDAGValidationAndExecution(t *testing.T) {
 
 	// Run on the failure path: build fails -> rollback -> notify (unit/lint/deploy never fire!)
 	engine.Reset()
+
 	st = wfState{buildFailed: true}
 	trace = nil
+
 	for {
 		rep := engine.Step(st)
 		if rep.Status == teleos.Converged {
 			break
 		}
+
 		if rep.Status != teleos.Frontier {
 			t.Fatalf("unexpected failure-path status %s", rep.Status)
 		}
+
 		for _, eff := range rep.Want {
 			trace = append(trace, eff)
 			switch eff {
@@ -267,6 +282,7 @@ func TestDAGValidationAndExecution(t *testing.T) {
 			}
 		}
 	}
+
 	wantFail := []string{"rollback", "notify"}
 	if len(trace) != len(wantFail) || trace[0] != "rollback" || trace[1] != "notify" {
 		t.Fatalf("failure trace=%v, want %v", trace, wantFail)

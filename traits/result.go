@@ -129,6 +129,7 @@ func (f *Future[R]) Complete(value R, err error) bool {
 	closedSentinel := &futureSub[R]{closed: true}
 	if head := f.subs.Swap(closedSentinel); head != nil && !head.closed {
 		var rev *futureSub[R]
+
 		for cur := head; cur != nil; {
 			next := cur.next
 			cur.next = rev
@@ -170,6 +171,7 @@ func (f *Future[R]) OnComplete(fn func(Result[R])) {
 	}
 
 	node := &futureSub[R]{fn: fn}
+
 	for {
 		old := f.subs.Load()
 		if old != nil && old.closed {

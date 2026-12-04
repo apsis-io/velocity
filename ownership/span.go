@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"runtime/debug"
 	"slices"
-	"sync"
 	"sync/atomic"
 
 	"github.com/apsis-io/nexty"
@@ -127,7 +126,7 @@ type readyGate struct {
 	remaining atomic.Int32
 	ready     chan struct{}
 	aborted   chan struct{}
-	abortOnce sync.Once
+	abortOnce nexty.Once
 	abortErr  error
 }
 
@@ -154,7 +153,7 @@ type spanWaiter struct {
 	remaining atomic.Int32
 	ready     chan struct{}
 	aborted   chan struct{}
-	abortOnce sync.Once
+	abortOnce nexty.Once
 	abortErr  error
 }
 
