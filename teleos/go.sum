@@ -1,6 +1,6 @@
-github.com/apsis-io/nexty v1.4.0 h1:GY+eYdbs8CUfyLi+xIxrI7Ofa6qnenJCHjEZOxaOeaM=
-github.com/apsis-io/nexty v1.4.0/go.mod h1:y6HqzvXfgYW6P7M7DmDIs5YxMpI7+325o9u3cj0eh80=
-github.com/apsis-io/velocity v0.17.1 h1:fPtwnKGy38NO9X6UdgVPpIQIbRqvNMEL5p0iEPMJ7As=
-github.com/apsis-io/velocity v0.17.1/go.mod h1:ggrcYXDtr0zV1B+1Gc9Q9YAca8xs13j3V3Ei5NCR7jc=
+github.com/apsis-io/nexty v1.4.1 h1:i36V89EewXk6VNgbEuCWG3db1jSYXWLsavLuuyLCsxA=
+github.com/apsis-io/nexty v1.4.1/go.mod h1:y6HqzvXfgYW6P7M7DmDIs5YxMpI7+325o9u3cj0eh80=
+github.com/apsis-io/velocity v0.17.2 h1:c4SN2D67krKS13gLXg64QsdJKQpdAmE4ArfOh1WDPHE=
+github.com/apsis-io/velocity v0.17.2/go.mod h1:tsW+uqrNbxRrteHw/dcOY0jcSuFj9ACs9rkAmIvYjwU=
 github.com/puzpuzpuz/xsync/v4 v4.5.1 h1:now61jd6fUQeohOXOb5+lXwyc8CXSCN4Y43RTITVq30=
 github.com/puzpuzpuz/xsync/v4 v4.5.1/go.mod h1:VJDmTCJMBt8igNxnkQd86r+8KUeN1quSfNKu5bLYFQo=

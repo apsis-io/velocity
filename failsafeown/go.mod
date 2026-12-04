@@ -3,8 +3,8 @@ module github.com/apsis-io/velocity/failsafeown
 go 1.27.0
 
 require (
-	github.com/apsis-io/nexty v1.4.0
-	github.com/apsis-io/velocity v0.17.1
+	github.com/apsis-io/nexty v1.4.1
+	github.com/apsis-io/velocity v0.17.2
 	github.com/failsafe-go/failsafe-go v0.9.8
 )
 
