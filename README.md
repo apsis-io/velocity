@@ -10,7 +10,7 @@ built on Go 1.27 generic methods, with a `go vet` analyzer that catches
 leaked handles before the code runs.
 
 ```sh
-go get github.com/apsis-io/velocity@v0.8.2
+go get github.com/apsis-io/velocity@v0.17.2
 ```
 
 **Status: v0.** Requires Go 1.27. The API is deliberate but young — it has no
@@ -33,6 +33,8 @@ for features. Every design decision and its reasoning is recorded in
 | work to start now and be told about later, not waited on | `Runner.Submit`, [`traits.Future`](#traits), or `Owner.MutateAsync` |
 | a condition to poll until it holds, bounded by a context | `resilience.RetryUntil` |
 | a lock whose wait has to be cancellable | `async.Mutex`, `async.RWMutex` |
+| low-level timed/context locks, named locks, semaphores, atomics | [`nexty`](nexty/) |
+| zero-copy read-only (`RO`) or capacity-capped mutable (`RW`) byte views | [`mem`](mem/) |
 | fan-out where the result does not matter | `async.ForEachFuncs` |
 | a daemon that should converge to a declared state and stay there | [`teleos`](teleos/) — level-triggered invariant convergence, its own module |
 

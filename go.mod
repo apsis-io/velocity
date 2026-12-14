@@ -2,7 +2,4 @@ module github.com/apsis-io/velocity
 
 go 1.27.0
 
-require (
-	github.com/apsis-io/nexty v1.4.1
-	github.com/puzpuzpuz/xsync/v4 v4.5.1
-)
+require github.com/puzpuzpuz/xsync/v4 v4.5.1

@@ -1,7 +1,7 @@
 package dedupe
 
 import (
-	"github.com/apsis-io/nexty"
+	"github.com/apsis-io/velocity/nexty"
 	"hash/maphash"
 
 	"github.com/puzpuzpuz/xsync/v4"

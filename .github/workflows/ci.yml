@@ -161,6 +161,12 @@ jobs:
       - name: test -tags=velocitydebug
         run: go test -tags=velocitydebug -race ./...
 
+      # nexty's assembly spin-wait path and 32-bit x86 alignment checks.
+      - name: test nexty spin and 386
+        run: |
+          go test -tags=nexty_spin -race -shuffle=on ./nexty/...
+          GOARCH=386 go test -shuffle=on ./nexty/...
+
       - name: examples
         run: |
           go test ./... -run Example

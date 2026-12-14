@@ -2,7 +2,7 @@ package ownership
 
 import (
 	"errors"
-	"github.com/apsis-io/nexty"
+	"github.com/apsis-io/velocity/nexty"
 	"io"
 	"slices"
 )

@@ -2,7 +2,7 @@ package async
 
 import (
 	"context"
-	"github.com/apsis-io/nexty"
+	"github.com/apsis-io/velocity/nexty"
 	"runtime/debug"
 
 	"github.com/apsis-io/velocity/traits"

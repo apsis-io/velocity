@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/apsis-io/nexty"
+	"github.com/apsis-io/velocity/nexty"
 	"github.com/apsis-io/velocity/ownership"
 )
 

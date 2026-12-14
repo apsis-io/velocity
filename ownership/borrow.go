@@ -1,7 +1,7 @@
 package ownership
 
 import (
-	"github.com/apsis-io/nexty"
+	"github.com/apsis-io/velocity/nexty"
 	"runtime"
 )
 

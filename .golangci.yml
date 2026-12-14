@@ -27,13 +27,13 @@ linters:
       - linters: [errcheck]
         path: '_test\.go'
 
-      # The two RWMutex benchmark files are entirely empty critical sections,
-      # which is the measurement. The //lint:file-ignore at the top of each is
-      # for standalone staticcheck, which honours it; this tool does not, so
-      # they are listed here as well.
+      # The two RWMutex benchmark files and nexty lock tests intentionally
+      # exercise empty critical sections, which is the measurement. The
+      # //lint:file-ignore directives are for standalone staticcheck; this rule
+      # covers golangci-lint's bundled staticcheck.
       - linters: [staticcheck]
         text: 'SA2001'
-        path: 'async/rwmutex_(benchmark|contention)_test\.go'
+        path: '(async/rwmutex_(benchmark|contention)|nexty/(benchmark|concurrency|trymutex))_test\.go'
 
       # The nil-context tests exist to check that a nil context is rejected.
       #

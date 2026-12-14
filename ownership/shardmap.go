@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/apsis-io/nexty"
+	"github.com/apsis-io/velocity/nexty"
 	"github.com/apsis-io/velocity/traits"
 	"github.com/puzpuzpuz/xsync/v4"
 )

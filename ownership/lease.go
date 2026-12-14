@@ -1,6 +1,6 @@
 package ownership
 
-import "github.com/apsis-io/nexty"
+import "github.com/apsis-io/velocity/nexty"
 
 // Lease owns a resource that is held and then handed back, where the resource
 // is identified by a value rather than represented by one: a network permit, an

@@ -3,7 +3,7 @@ package async
 import (
 	"context"
 
-	"github.com/apsis-io/nexty"
+	"github.com/apsis-io/velocity/nexty"
 )
 
 // RWMutex is a read/write lock whose RLock and Lock both wait under the

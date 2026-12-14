@@ -2,7 +2,7 @@ package resilience
 
 import (
 	"context"
-	"github.com/apsis-io/nexty"
+	"github.com/apsis-io/velocity/nexty"
 	"slices"
 	"time"
 )

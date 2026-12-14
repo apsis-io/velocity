@@ -3,7 +3,7 @@ package async
 import (
 	"context"
 	"errors"
-	"github.com/apsis-io/nexty"
+	"github.com/apsis-io/velocity/nexty"
 	"time"
 
 	"github.com/apsis-io/velocity/traits"

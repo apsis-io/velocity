@@ -2,7 +2,7 @@ package dedupe
 
 import (
 	"context"
-	"github.com/apsis-io/nexty"
+	"github.com/apsis-io/velocity/nexty"
 	"runtime/debug"
 	"time"
 

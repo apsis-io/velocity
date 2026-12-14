@@ -3,7 +3,7 @@ package resilience
 import (
 	"context"
 	"errors"
-	"github.com/apsis-io/nexty"
+	"github.com/apsis-io/velocity/nexty"
 	"time"
 )
 
