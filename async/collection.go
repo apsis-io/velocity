@@ -60,9 +60,13 @@ func (r *Runner) Map[T, R any](ctx context.Context, items []T, fn func(context.C
 		return results, nil
 	}
 
-	start := time.Now()
 	done := ctx.Done()
 	hook := r.hooks.OnTaskComplete
+
+	var start time.Time
+	if hook != nil {
+		start = time.Now()
+	}
 
 	var (
 		next     nexty.Int64

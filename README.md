@@ -11,7 +11,7 @@ byte views — built on Go 1.27 generic methods, with a `go vet` analyzer that
 catches leaked handles before the code runs.
 
 ```sh
-go get github.com/apsis-io/velocity@v0.19.1
+go get github.com/apsis-io/velocity@v0.19.2
 ```
 
 **Status: v0.** Requires Go 1.27+. The root module has a single external
@@ -153,7 +153,7 @@ returned by `Borrow`, `BorrowMut`, `NewLease`, `pool.Get`, `async.Mutex.Lock`,
 `Semaphore.Acquire`, `Span.Acquire`, `OwnSpan*`, etc.:
 
 ```sh
-go install github.com/apsis-io/velocity/analysis/cmd/velocityvet@v0.19.1
+go install github.com/apsis-io/velocity/analysis/cmd/velocityvet@v0.19.2
 go vet -vettool=velocityvet ./...
 ```
 

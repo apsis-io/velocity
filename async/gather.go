@@ -86,6 +86,8 @@ func (r *Runner) Gather[T any](ctx context.Context, tasks ...Task[T]) ([]Outcome
 			// The defer does not call recover, so a panicking task still takes
 			// the process down, which is deliberate here: whatever this writes
 			// on the way out is unobservable.
+			hook := r.hooks.OnTaskComplete
+
 			defer func() {
 				if !returned {
 					var zero T
@@ -94,10 +96,17 @@ func (r *Runner) Gather[T any](ctx context.Context, tasks ...Task[T]) ([]Outcome
 				}
 
 				outcomes[i] = Outcome[T]{Index: i, Label: task.Label, Value: value, Err: err}
-				if hook := r.hooks.OnTaskComplete; hook != nil {
+				if hook != nil {
 					hook(i, task.Label, waited, duration, err)
 				}
 			}()
+
+			if hook == nil {
+				value, err = task.Run(ctx)
+				returned = true
+
+				return
+			}
 
 			runStart := time.Now()
 			value, err = task.Run(ctx)
@@ -241,6 +250,8 @@ func race[T any](ctx context.Context, r *Runner, tasks []Task[T], successOnly bo
 			// ended and Race reported the CONTEXT's cause. A refusal reported as
 			// somebody else's reason is the defect this repository already wrote
 			// up once, in a queued ownership mutation.
+			hook := r.hooks.OnTaskComplete
+
 			defer func() {
 				if !returned {
 					var zero T
@@ -250,17 +261,22 @@ func race[T any](ctx context.Context, r *Runner, tasks []Task[T], successOnly bo
 
 				completions <- Outcome[T]{Index: i, Label: task.Label, Value: value, Err: err}
 
-				if hook := r.hooks.OnTaskComplete; hook != nil {
+				if hook != nil {
 					hook(i, task.Label, waited, duration, err)
 				}
 			}()
 
 			if permits != nil {
-				waitStart := time.Now()
+				var waitStart time.Time
+				if hook != nil {
+					waitStart = time.Now()
+				}
 
 				select {
 				case permits <- struct{}{}:
-					waited = time.Since(waitStart)
+					if hook != nil {
+						waited = time.Since(waitStart)
+					}
 
 					defer func() { <-permits }()
 				case <-ctx.Done():
@@ -269,6 +285,13 @@ func race[T any](ctx context.Context, r *Runner, tasks []Task[T], successOnly bo
 
 					return
 				}
+			}
+
+			if hook == nil {
+				value, err = task.Run(ctx)
+				returned = true
+
+				return
 			}
 
 			runStart := time.Now()

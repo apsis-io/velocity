@@ -191,7 +191,12 @@ func (c *Checkout[T]) Discard() error {
 //
 //velocity:acquires
 func (p *Pool[T]) Get(ctx context.Context) (*Checkout[T], error) {
-	start := time.Now()
+	hook := p.cfg.Hooks.OnAcquire
+
+	var start time.Time
+	if hook != nil {
+		start = time.Now()
+	}
 
 	checkout, created, err := p.get(ctx)
 	if err == nil {
@@ -202,7 +207,7 @@ func (p *Pool[T]) Get(ctx context.Context) (*Checkout[T], error) {
 		}
 	}
 
-	if hook := p.cfg.Hooks.OnAcquire; hook != nil {
+	if hook != nil {
 		hook(time.Since(start), created, err)
 	}
 

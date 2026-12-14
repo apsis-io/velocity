@@ -396,7 +396,11 @@ func (g *Group[K, V]) awaitRetired(ctx context.Context, key K, c *call[V]) (adop
 
 func (g *Group[K, V]) runBatch(keys []K, calls map[K]*call[V], fn func(context.Context, []K) (map[K]V, error)) {
 	ctx := calls[keys[0]].exec.ctx
-	start := time.Now()
+
+	var start time.Time
+	if g.hooks.OnComplete != nil {
+		start = time.Now()
+	}
 
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -431,7 +435,11 @@ func (g *Group[K, V]) runBatch(keys []K, calls map[K]*call[V], fn func(context.C
 }
 
 func (g *Group[K, V]) run(key K, c *call[V], fn func(context.Context) (V, error)) {
-	start := time.Now()
+	var start time.Time
+	if g.hooks.OnComplete != nil {
+		start = time.Now()
+	}
+
 	normal := false
 
 	var panicErr *traits.Panic

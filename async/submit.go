@@ -109,6 +109,8 @@ func (r *Runner) Submit[T any](ctx context.Context, fn func(context.Context) (T,
 		// a Goexit with a nil one, and a normal return with a nil one and
 		// returned set. The stack is captured here so it is the stack of the
 		// panic rather than of this frame.
+		hook := r.hooks.OnTaskComplete
+
 		defer func() {
 			if value := recover(); value != nil {
 				panicked = &traits.Panic{Value: value, Stack: debug.Stack()}
@@ -132,12 +134,19 @@ func (r *Runner) Submit[T any](ctx context.Context, fn func(context.Context) (T,
 			// reader deciding whether to audit this. It is the only ordering
 			// under which a caller can await a Future and then read what the
 			// hook recorded.
-			if hook := r.hooks.OnTaskComplete; hook != nil {
+			if hook != nil {
 				hook(-1, "", 0, duration, err)
 			}
 
 			f.Complete(result, err)
 		}()
+
+		if hook == nil {
+			result, err = fn(ctx)
+			returned = true
+
+			return
+		}
 
 		start := time.Now()
 		result, err = fn(ctx)

@@ -156,11 +156,23 @@ func (r *hedgeRun[T]) launch() {
 	if hook := r.policy.Hooks.OnAttempt; hook != nil {
 		hook(attempt, attempt > 0)
 	}
+
+	timed := r.policy.Hooks.OnAttemptComplete != nil
+
 	go func() {
-		start := r.clock.Now()
+		var start time.Time
+		if timed {
+			start = r.clock.Now()
+		}
 
 		value, err := r.fn(r.ctx, attempt)
-		r.results <- hedgeResult[T]{attempt: attempt, value: value, err: err, duration: r.clock.Now().Sub(start)}
+
+		var duration time.Duration
+		if timed {
+			duration = r.clock.Now().Sub(start)
+		}
+
+		r.results <- hedgeResult[T]{attempt: attempt, value: value, err: err, duration: duration}
 	}()
 
 	r.schedule()
