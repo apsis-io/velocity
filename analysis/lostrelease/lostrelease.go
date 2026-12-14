@@ -14,8 +14,8 @@
 // A built-in table covers velocity releases that predate the directive —
 // an advanced borrow (ownership.Owner.Borrow, BorrowMut, and the same on
 // Shared and Frozen), a lease (ownership.NewLease), a pool checkout
-// (pool.Pool.Get), or a permit (async.Semaphore.Acquire/TryAcquire,
-// async.Mutex.Lock/TryLock). Either way the handle must be released
+// (pool.Pool.Get), or a permit (async.Semaphore.Acquire/AcquireTimeout/TryAcquire,
+// async.Mutex.Lock/LockTimeout/TryLock). Either way the handle must be released
 // exactly once. A leaked borrow blocks its
 // cell until it is released, and production builds have no runtime net for
 // it, so the check belongs here, before the code runs.
@@ -137,8 +137,8 @@ var acquirers = map[string]map[string][]string{
 		"Pool": {"Get"},
 	},
 	asyncPath: {
-		"Semaphore": {"Acquire", "TryAcquire"},
-		"Mutex":     {"Lock", "TryLock"},
+		"Semaphore": {"Acquire", "AcquireTimeout", "TryAcquire"},
+		"Mutex":     {"Lock", "LockTimeout", "TryLock"},
 		"RWMutex":   {"Lock", "TryLock", "RLock", "TryRLock"},
 	},
 }

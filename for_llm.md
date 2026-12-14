@@ -6,7 +6,7 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 
 | Module / Package | Import Path | External Deps | Latest Tag |
 |---|---|---|---|
-| Root module | `github.com/apsis-io/velocity` | `github.com/puzpuzpuz/xsync/v4` only | `v0.19.0` |
+| Root module | `github.com/apsis-io/velocity` | `github.com/puzpuzpuz/xsync/v4` only | `v0.19.1` |
 | `ownership` | `.../velocity/ownership` | `nexty`, `traits` | root |
 | `async` | `.../velocity/async` | `nexty`, `ownership`, `traits` | root |
 | `pool` | `.../velocity/pool` | `nexty`, `ownership`, `traits` | root |
@@ -16,9 +16,9 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 | `mem` | `.../velocity/mem` | stdlib only | root |
 | `traits` | `.../velocity/traits` | stdlib only | root |
 | `opcodes` / `opruntime` | `.../velocity/opcodes`, `.../opruntime` | stdlib only | root |
-| `analysis` (`velocityvet`) | `github.com/apsis-io/velocity/analysis` | `x/tools` (separate `go.mod`) | `analysis/v0.19.0` |
-| `failsafeown` | `github.com/apsis-io/velocity/failsafeown` | `failsafe-go`, `velocity` | `failsafeown/v0.19.0` |
-| `teleos` | `github.com/apsis-io/velocity/teleos` | stdlib only (`converge` uses `velocity`) | `teleos/v0.19.0` |
+| `analysis` (`velocityvet`) | `github.com/apsis-io/velocity/analysis` | `x/tools` (separate `go.mod`) | `analysis/v0.19.1` |
+| `failsafeown` | `github.com/apsis-io/velocity/failsafeown` | `failsafe-go`, `velocity` | `failsafeown/v0.19.1` |
+| `teleos` | `github.com/apsis-io/velocity/teleos` | stdlib only (`converge` uses `velocity`) | `teleos/v0.19.1` |
 
 ## 2. Hard Invariants (Do Not Violate)
 
