@@ -77,7 +77,7 @@ func TestStressTryMutex(t *testing.T) {
 			wg.Go(func() {
 				rng := rand.New(rand.NewPCG(uint64(g), 1))
 				for range stressRounds() {
-					if !acquireRandomly(rng, m.Lock, m.TryLock, m.TryLockTimeout, m.LockContext) {
+					if !acquireRandomly(rng, m.Lock, m.TryLock, func(d time.Duration) bool { return m.LockTimeout(context.Background(), d) == nil }, m.LockContext) {
 						continue
 					}
 					if holders.Add(1) != 1 {
@@ -117,7 +117,7 @@ func TestStressSemaphore(t *testing.T) {
 				wg.Go(func() {
 					rng := rand.New(rand.NewPCG(uint64(g), 2))
 					for range stressRounds() {
-						if !acquireRandomly(rng, s.Acquire, s.TryAcquire, s.TryAcquireTimeout, s.AcquireContext) {
+						if !acquireRandomly(rng, s.Acquire, s.TryAcquire, func(d time.Duration) bool { return s.AcquireTimeout(context.Background(), d) == nil }, s.AcquireContext) {
 							continue
 						}
 
@@ -164,7 +164,7 @@ func TestStressNamedMutex(t *testing.T) {
 						if !acquireRandomly(rng,
 							func() { m.Lock(name) },
 							func() bool { return m.TryLock(name) },
-							func(d time.Duration) bool { return m.TryLockTimeout(name, d) },
+							func(d time.Duration) bool { return m.LockTimeout(context.Background(), name, d) == nil },
 							func(ctx context.Context) error { return m.LockContext(ctx, name) }) {
 							continue
 						}

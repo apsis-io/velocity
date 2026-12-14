@@ -69,11 +69,11 @@ func (cwg *ControlWaitGroup) do(userFunc func()) bool {
 
 // DoContext is like Do, but stops waiting for a slot when ctx is done. It
 // returns nil once userFunc has been started, ErrAborted if the group was
-// aborted first, or ctx.Err(). If ctx is already done, DoContext does not
-// start userFunc.
+// aborted first, or context.Cause(ctx). If ctx is already done, DoContext does
+// not start userFunc.
 func (cwg *ControlWaitGroup) DoContext(ctx context.Context, userFunc func()) error {
-	if err := ctx.Err(); err != nil {
-		return err
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
 	}
 
 	s := cwg.state.Load()
@@ -111,9 +111,9 @@ func (cwg *ControlWaitGroup) admitSlow(ctx context.Context) error {
 			continue
 		}
 
-		if err := ctx.Err(); err != nil {
+		if ctx.Err() != nil {
 			cwg.queue.mu.Unlock()
-			return err
+			return context.Cause(ctx)
 		}
 
 		if s&cwgQueued != 0 || cwg.state.CompareAndSwap(s, s|cwgQueued) {
@@ -135,7 +135,7 @@ func (cwg *ControlWaitGroup) admitSlow(ctx context.Context) error {
 	if !w.granted {
 		// Removed by Abort or by its context.
 		if err = ErrAborted; cwg.state.Load()&cwgAborted == 0 {
-			err = ctx.Err()
+			err = context.Cause(ctx)
 		}
 
 		cwg.settle()
@@ -251,14 +251,14 @@ func (cwg *ControlWaitGroup) Wait() {
 }
 
 // WaitContext is like Wait, but stops waiting when ctx is done. It returns
-// nil once the group is idle, or ctx.Err() if ctx is done first.
+// nil once the group is idle, or context.Cause(ctx) if ctx is done first.
 func (cwg *ControlWaitGroup) WaitContext(ctx context.Context) error {
 	if s := cwg.state.Load(); s>>cwgShift == 0 && s&cwgQueued == 0 {
 		return nil
 	}
 
-	if err := ctx.Err(); err != nil {
-		return err
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
 	}
 
 	return cwg.wait(ctx)
@@ -295,5 +295,5 @@ func (cwg *ControlWaitGroup) wait(ctx context.Context) error {
 		return nil
 	}
 
-	return ctx.Err()
+	return context.Cause(ctx)
 }

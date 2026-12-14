@@ -2,7 +2,11 @@
 
 package nexty
 
-import "github.com/apsis-io/velocity/nexty/internal/baseline"
+import (
+	"time"
+
+	"github.com/apsis-io/velocity/nexty/internal/baseline"
+)
 
 var (
 	newBenchTryMutex         = baseline.NewTryMutex
@@ -14,3 +18,11 @@ var (
 
 type benchOnceMutex = baseline.OnceMutex
 type benchSyncFlag = baseline.SyncFlag
+
+func benchTryMutexTimeout(m *baseline.TryMutex, d time.Duration) bool {
+	return m.TryLockTimeout(d)
+}
+
+func benchSemaphoreTimeout(s *baseline.Semaphore, d time.Duration) bool {
+	return s.TryAcquireTimeout(d)
+}

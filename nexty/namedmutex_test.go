@@ -57,22 +57,24 @@ func TestTryLock(t *testing.T) {
 	}
 }
 
-func TestTryLockTimeout(t *testing.T) {
+func TestLockTimeout(t *testing.T) {
+	ctx := context.Background()
 	l := NewNamedMutex()
-	if !l.TryLockTimeout("test1", time.Millisecond) {
-		t.Error("Didn't acquire lock")
+
+	if err := l.LockTimeout(ctx, "test1", time.Millisecond); err != nil {
+		t.Errorf("Didn't acquire lock: %v", err)
 	}
 
-	if !l.TryLockTimeout("test2", time.Millisecond) {
-		t.Error("Didn't acquire lock")
+	if err := l.LockTimeout(ctx, "test2", time.Millisecond); err != nil {
+		t.Errorf("Didn't acquire lock: %v", err)
 	}
 
-	if l.TryLockTimeout("test1", time.Millisecond) {
-		t.Error("Lock should be acquired")
+	if l.LockTimeout(ctx, "test1", time.Millisecond) == nil {
+		t.Error("Lock should not be acquired")
 	}
 
-	if l.TryLockTimeout("test2", time.Millisecond) {
-		t.Error("Lock should be acquired")
+	if l.LockTimeout(ctx, "test2", time.Millisecond) == nil {
+		t.Error("Lock should not be acquired")
 	}
 }
 
@@ -124,8 +126,8 @@ func TestNamedMutexDiscardsUnlockedNames(t *testing.T) {
 				t.Fatalf("TryLock(%q) failed", name)
 			}
 		default:
-			if !m.TryLockTimeout(name, time.Second) {
-				t.Fatalf("TryLockTimeout(%q) failed", name)
+			if err := m.LockTimeout(context.Background(), name, time.Second); err != nil {
+				t.Fatalf("LockTimeout(%q) failed: %v", name, err)
 			}
 		}
 		m.Unlock(name)
@@ -180,7 +182,7 @@ func TestNamedMutexAbandonedWaitersDiscardName(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 
 		results := make(chan bool, 3)
-		go func() { results <- m.TryLockTimeout("key", time.Second) }()
+		go func() { results <- m.LockTimeout(context.Background(), "key", time.Second) == nil }()
 		go func() { results <- m.LockContext(ctx, "key") == nil }()
 		go func() { results <- m.TryLock("key") }()
 

@@ -156,27 +156,43 @@ func (nm *NamedMutex) TryLock(name string) bool {
 	return nm.tryLockSlow(f, name)
 }
 
-// TryLockTimeout tries immediately, then waits up to timeout for the named lock.
-// A non-positive timeout is equivalent to TryLock.
-func (nm *NamedMutex) TryLockTimeout(name string, timeout time.Duration) bool {
+// LockTimeout tries immediately without allocating a timer, then waits up to
+// timeout or until ctx is done. It returns nil once acquired,
+// context.Cause(ctx) if ctx is done, or context.DeadlineExceeded if timeout
+// expires first. If ctx is already done, LockTimeout does not try to acquire;
+// otherwise a non-positive timeout makes a single nonblocking attempt.
+func (nm *NamedMutex) LockTimeout(ctx context.Context, name string, timeout time.Duration) error {
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+
 	if timeout <= 0 {
-		return nm.TryLock(name)
+		if nm.TryLock(name) {
+			return nil
+		}
+
+		return cancelErr(ctx)
 	}
 
 	f := nm.first.Load()
 	if f != nil && f.is(name) {
-		return f.lock.lockTimeout(timeout)
+		return f.lock.lockTimeout(ctx, timeout)
 	}
 
-	return nm.acquire(f, name, timeout, nil)
+	if nm.acquire(f, name, timeout, ctx) {
+		return nil
+	}
+
+	return cancelErr(ctx)
 }
 
 // LockContext acquires the named lock, blocking until it is available or ctx
-// is done. It returns nil once the lock is acquired, or ctx.Err() without
-// acquiring it. If ctx is already done, LockContext does not try to acquire.
+// is done. It returns nil once the lock is acquired, or context.Cause(ctx)
+// without acquiring it. If ctx is already done, LockContext does not try to
+// acquire.
 func (nm *NamedMutex) LockContext(ctx context.Context, name string) error {
-	if err := ctx.Err(); err != nil {
-		return err
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
 	}
 
 	f := nm.first.Load()
@@ -188,7 +204,7 @@ func (nm *NamedMutex) LockContext(ctx context.Context, name string) error {
 		return nil
 	}
 
-	return ctx.Err()
+	return context.Cause(ctx)
 }
 
 // Unlock releases the named lock. It panics if the name is not locked.
@@ -301,13 +317,28 @@ func (sh *namedShard) cachedFor(name string, h uint64) *namedEntry {
 }
 
 func (sh *namedShard) acquire(name string, h uint64, timeout time.Duration, ctx context.Context) bool {
+	hadTimeout := timeout > 0
+
+	var deadline time.Time
+	if hadTimeout {
+		deadline = time.Now().Add(timeout)
+	}
+
 	for {
 		if c := sh.cachedFor(name, h); c != nil {
 			if c.lock.state.CompareAndSwap(0, stateUnit) {
 				return true
 			}
 
-			if r := c.lock.acquireSlow(1, timeout, ctx); r != retired {
+			rem := timeout
+			if hadTimeout {
+				rem = time.Until(deadline)
+				if rem <= 0 {
+					return false
+				}
+			}
+
+			if r := c.lock.acquireSlow(1, rem, ctx); r != retired {
 				return r == acquired
 			}
 		}
@@ -336,7 +367,12 @@ func (sh *namedShard) acquire(name string, h uint64, timeout time.Duration, ctx 
 		// The reference keeps the entry in use while this caller waits.
 		sh.mu.unlock()
 
-		if e.lock.acquireSlow(1, timeout, ctx) == acquired {
+		rem := timeout
+		if hadTimeout {
+			rem = time.Until(deadline)
+		}
+
+		if (!hadTimeout || rem > 0) && e.lock.acquireSlow(1, rem, ctx) == acquired {
 			return true
 		}
 

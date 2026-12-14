@@ -78,8 +78,8 @@ func (wg *WaitGroup) WaitContext(ctx context.Context) error {
 		return nil
 	}
 
-	if err := ctx.Err(); err != nil {
-		return err
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
 	}
 
 	return wg.waitSlow(ctx)
@@ -108,9 +108,9 @@ func (wg *WaitGroup) waitSlow(ctx context.Context) error {
 			return nil
 		}
 
-		if err := ctx.Err(); err != nil {
+		if ctx.Err() != nil {
 			q.mu.Unlock()
-			return err
+			return context.Cause(ctx)
 		}
 
 		if s&wgWaiting != 0 || wg.state.CompareAndSwap(s, s|wgWaiting) {
@@ -135,7 +135,7 @@ func (wg *WaitGroup) waitSlow(ctx context.Context) error {
 		return nil
 	}
 
-	return ctx.Err()
+	return context.Cause(ctx)
 }
 
 //go:noinline

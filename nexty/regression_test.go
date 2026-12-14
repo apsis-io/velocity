@@ -1,6 +1,7 @@
 package nexty
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"testing/synctest"
@@ -31,9 +32,9 @@ func TestTimeoutImmediateAcquisition(t *testing.T) {
 				acquire func(time.Duration) bool
 				release func()
 			}{
-				{"TryMutex", mutex.TryLockTimeout, mutex.Unlock},
-				{"Semaphore", semaphore.TryAcquireTimeout, semaphore.Release},
-				{"NamedMutex", func(d time.Duration) bool { return named.TryLockTimeout("key", d) }, func() { named.Unlock("key") }},
+				{"TryMutex", func(d time.Duration) bool { return mutex.LockTimeout(context.Background(), d) == nil }, mutex.Unlock},
+				{"Semaphore", func(d time.Duration) bool { return semaphore.AcquireTimeout(context.Background(), d) == nil }, semaphore.Release},
+				{"NamedMutex", func(d time.Duration) bool { return named.LockTimeout(context.Background(), "key", d) == nil }, func() { named.Unlock("key") }},
 			} {
 				t.Run(lock.name, func(t *testing.T) {
 					for range 100 {
@@ -168,7 +169,7 @@ func TestNamedMutexZeroValue(t *testing.T) {
 	}
 	nm.Unlock("try")
 
-	if !nm.TryLockTimeout("timeout", 0) {
+	if nm.LockTimeout(context.Background(), "timeout", 0) != nil {
 		t.Fatal("zero-value NamedMutex could not acquire a new name with timeout")
 	}
 	nm.Unlock("timeout")
@@ -253,13 +254,15 @@ func TestTimedAcquisitionWaitsForRelease(t *testing.T) {
 				switch name {
 				case "TryMutex":
 					m := NewTryMutex()
-					acquire, release = m.TryLockTimeout, m.Unlock
+					acquire = func(d time.Duration) bool { return m.LockTimeout(context.Background(), d) == nil }
+					release = m.Unlock
 				case "Semaphore":
 					s := NewSemaphore(1)
-					acquire, release = s.TryAcquireTimeout, s.Release
+					acquire = func(d time.Duration) bool { return s.AcquireTimeout(context.Background(), d) == nil }
+					release = s.Release
 				case "NamedMutex":
 					m := NewNamedMutex()
-					acquire = func(d time.Duration) bool { return m.TryLockTimeout("key", d) }
+					acquire = func(d time.Duration) bool { return m.LockTimeout(context.Background(), "key", d) == nil }
 					release = func() { m.Unlock("key") }
 				}
 

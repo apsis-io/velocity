@@ -60,7 +60,7 @@ func BenchmarkTryMutex(b *testing.B) {
 		b.ReportAllocs()
 
 		for b.Loop() {
-			if !m.TryLockTimeout(time.Second) {
+			if !benchTryMutexTimeout(m, time.Second) {
 				b.Fatal("uncontended timeout failed")
 			}
 			m.Unlock()
@@ -74,7 +74,7 @@ func BenchmarkTryMutex(b *testing.B) {
 		b.ReportAllocs()
 
 		for b.Loop() {
-			if m.TryLockTimeout(time.Nanosecond) {
+			if benchTryMutexTimeout(m, time.Nanosecond) {
 				b.Fatal("locked twice")
 			}
 		}
@@ -87,7 +87,7 @@ func BenchmarkTryMutex(b *testing.B) {
 		b.ReportAllocs()
 
 		for b.Loop() {
-			if m.TryLockTimeout(10 * time.Microsecond) {
+			if benchTryMutexTimeout(m, 10*time.Microsecond) {
 				b.Fatal("locked twice")
 			}
 		}
@@ -161,7 +161,7 @@ func BenchmarkSemaphore(b *testing.B) {
 		b.ReportAllocs()
 
 		for b.Loop() {
-			if !s.TryAcquireTimeout(time.Second) {
+			if !benchSemaphoreTimeout(s, time.Second) {
 				b.Fatal("acquisition failed")
 			}
 

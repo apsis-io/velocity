@@ -3,6 +3,7 @@
 package nexty
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"runtime"
@@ -112,13 +113,13 @@ func TestGeneralSemaphoreNonblockingAndInvalidRelease(t *testing.T) {
 	mustPanic(t, s.Release)
 
 	for range 8 {
-		if !s.TryAcquireTimeout(0) {
+		if s.AcquireTimeout(context.Background(), 0) != nil {
 			t.Fatal("nonblocking acquisition rejected an available slot")
 		}
 	}
 
 	for _, timeout := range []time.Duration{0, -time.Second} {
-		if s.TryAcquireTimeout(timeout) {
+		if s.AcquireTimeout(context.Background(), timeout) == nil {
 			t.Fatal("nonblocking acquisition exceeded capacity")
 		}
 	}
@@ -217,7 +218,7 @@ func TestTimedWaitersDoNotStrandBlockingWaiter(t *testing.T) {
 		var timed WaitGroup
 		for range 16 {
 			timed.Go(func() {
-				if m.TryLockTimeout(time.Second) {
+				if m.LockTimeout(context.Background(), time.Second) == nil {
 					m.Unlock()
 					t.Error("acquired before release")
 				}
@@ -255,7 +256,7 @@ func TestTimedWaitersDifferentDeadlines(t *testing.T) {
 			)
 			for i := 1; i <= 8; i++ {
 				wg.Go(func() {
-					if s.TryAcquireTimeout(time.Duration(i) * time.Millisecond) {
+					if s.AcquireTimeout(context.Background(), time.Duration(i)*time.Millisecond) == nil {
 						acquired.Add(1)
 						s.Release()
 					} else {
@@ -294,7 +295,7 @@ func TestTimeoutConcurrentWithRelease(t *testing.T) {
 
 			var wg WaitGroup
 			wg.Go(func() {
-				if s.TryAcquireTimeout(time.Microsecond) {
+				if s.AcquireTimeout(context.Background(), time.Microsecond) == nil {
 					s.Release()
 				}
 			})
@@ -446,7 +447,7 @@ func TestTinyTimeoutsUseTheClock(t *testing.T) {
 			m.Lock()
 			start := time.Now()
 
-			if m.TryLockTimeout(timeout) {
+			if m.LockTimeout(context.Background(), timeout) == nil {
 				t.Fatal("acquired a held mutex")
 			}
 
@@ -461,7 +462,7 @@ func TestTinyTimeoutsUseTheClock(t *testing.T) {
 
 			start = time.Now()
 
-			if s.TryAcquireTimeout(timeout) {
+			if s.AcquireTimeout(context.Background(), timeout) == nil {
 				t.Fatal("acquired a full semaphore")
 			}
 

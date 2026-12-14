@@ -99,25 +99,45 @@ func (l *lockState) tryLock() bool {
 	return s <= stateQueued && l.state.CompareAndSwap(s, s+stateUnit)
 }
 
-func (l *lockState) lockTimeout(timeout time.Duration) bool {
-	return l.state.CompareAndSwap(0, stateUnit) || l.lockTimeoutSlow(timeout)
+func cancelErr(ctx context.Context) error {
+	if ctx != nil && ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+
+	return context.DeadlineExceeded
+}
+
+func (l *lockState) lockTimeout(ctx context.Context, timeout time.Duration) error {
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+
+	if l.state.CompareAndSwap(0, stateUnit) {
+		return nil
+	}
+
+	return l.lockTimeoutSlow(ctx, timeout)
 }
 
 //go:noinline
-func (l *lockState) lockTimeoutSlow(timeout time.Duration) bool {
-	return timeout > 0 && l.acquireSlow(1, timeout, nil) == acquired
+func (l *lockState) lockTimeoutSlow(ctx context.Context, timeout time.Duration) error {
+	if timeout > 0 && l.acquireSlow(1, timeout, ctx) == acquired {
+		return nil
+	}
+
+	return cancelErr(ctx)
 }
 
 func (l *lockState) lockContext(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
 	}
 
 	if l.state.CompareAndSwap(0, stateUnit) || l.acquireSlow(1, 0, ctx) == acquired {
 		return nil
 	}
 
-	return ctx.Err()
+	return context.Cause(ctx)
 }
 
 func (l *lockState) unlock() {
@@ -235,13 +255,15 @@ func (l *lockState) acquireSlow(limit lockWord, timeout time.Duration, ctx conte
 		break
 	}
 
+	if ctx != nil && ctx.Err() != nil {
+		return canceled
+	}
+
 	if timeout > 0 {
 		// A tiny timeout can expire before parking; no timer is needed then.
 		if timeout -= time.Since(start); timeout <= 0 {
 			return canceled
 		}
-	} else if ctx != nil && ctx.Err() != nil {
-		return canceled
 	}
 
 	q := l.waitQueue()

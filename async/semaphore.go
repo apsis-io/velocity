@@ -2,6 +2,7 @@ package async
 
 import (
 	"context"
+	"time"
 
 	"github.com/apsis-io/velocity/nexty"
 )
@@ -39,15 +40,25 @@ func (s *Semaphore) Acquire(ctx context.Context) (*Permit, error) {
 		return nil, &TaskError{Index: -1, Cause: ErrNilReceiver}
 	}
 
-	if err := ctx.Err(); err != nil {
-		return nil, context.Cause(ctx)
+	if err := s.permits.AcquireContext(ctx); err != nil {
+		return nil, err
 	}
 
-	// AcquireContext checks ctx before trying, matching the contract above:
-	// a cancelled caller never proceeds by luck. The pool reports the
-	// context's cause, as the channel select did.
-	if err := s.permits.AcquireContext(ctx); err != nil {
-		return nil, context.Cause(ctx)
+	return &Permit{permits: s.permits}, nil
+}
+
+// AcquireTimeout tries immediately without allocating a timer, then waits up
+// to timeout or until ctx is done. It returns context.Cause(ctx) if ctx is
+// done or context.DeadlineExceeded if timeout expires first.
+//
+//velocity:acquires
+func (s *Semaphore) AcquireTimeout(ctx context.Context, timeout time.Duration) (*Permit, error) {
+	if s == nil {
+		return nil, &TaskError{Index: -1, Cause: ErrNilReceiver}
+	}
+
+	if err := s.permits.AcquireTimeout(ctx, timeout); err != nil {
+		return nil, err
 	}
 
 	return &Permit{permits: s.permits}, nil
@@ -73,14 +84,15 @@ func (s *Semaphore) TryAcquire() (*Permit, bool) {
 // nothing.
 type Permit struct {
 	permits *nexty.Semaphore
+	mu      *nexty.Mutex
 	once    nexty.Once
 	// rw is set only by RWMutex, whose read and write locks are not tokens in a
-	// channel. It is nil on the Semaphore path, which is the hot one, and
-	// Release's nil check is the whole cost of sharing the type.
+	// semaphore. It is nil on the Semaphore and Mutex paths, and Release's nil
+	// checks are the whole cost of sharing the type.
 	//
 	// This started as a func() hook, which cost a second allocation per lock
-	// acquire because the closure escapes. Two fields are a larger struct and
-	// one allocation rather than a smaller struct and two.
+	// acquire because the closure escapes. Fields are a larger struct and one
+	// allocation rather than a smaller struct and two.
 	rw    *RWMutex
 	write bool
 }
@@ -93,52 +105,43 @@ func (p *Permit) Release() {
 	}
 
 	p.once.Do(func() {
-		if p.rw != nil {
+		switch {
+		case p.mu != nil:
+			p.mu.Unlock()
+		case p.rw != nil:
 			if p.write {
 				p.rw.unlockWrite()
 			} else {
 				p.rw.unlockRead()
 			}
-
-			return
+		default:
+			p.permits.Release()
 		}
-
-		p.permits.Release()
 	})
 }
 
-// Mutex is an exclusive lock whose Lock waits under the caller's context —
-// the thing nexty.Mutex cannot do and x/sync/semaphore.NewWeighted(1) is
-// usually standing in for. Unlock is Release on the returned Permit, so a
-// lock is released exactly once and a forgotten one is reported by the
-// lostrelease analyzer.
+// Mutex is a zero-value-valid exclusive lock whose Lock waits under the
+// caller's context and hands back a Permit tracked by the lostrelease analyzer.
+// Unlock is Release on the returned Permit, so a lock is released exactly once
+// and a forgotten release is caught statically.
 //
+//	var mu async.Mutex
 //	held, err := mu.Lock(ctx)
 //	if err != nil {
 //	    return err
 //	}
 //	defer held.Release()
 //
-// The Permit costs one allocation on every acquire, which x/sync's
-// semaphore.NewWeighted(1) does not pay uncontended — but x/sync allocates
-// a waiter per blocked acquire, which this does not. The interleaved
-// measurement against x/sync in the record's history described the
-// channel-permit version; the internals have since moved, so treat any
-// inherited number as stale and measure the site you care about.
-//
-// Choose on the call site, not on those numbers. End to end at the sites
-// this replaces, the difference was below run-to-run variance: re-running
-// the unchanged baseline moved more than the change did, and the sign of
-// the delta flipped depending on which baseline it was compared against.
-// The lock is a few percent of the work it guards, so measure your own site
-// or pick on the API.
+// Backed by an inline nexty.Mutex (zero heap allocation for the Mutex itself).
+// Use nexty.Mutex directly when you do not need Permit's idempotent Release
+// and static lostrelease tracking.
 type Mutex struct {
-	sem Semaphore
+	mu nexty.Mutex
 }
 
-// NewMutex returns an unlocked Mutex.
+// NewMutex returns an unlocked Mutex. The zero value of Mutex is also ready to use.
 func NewMutex() *Mutex {
-	return &Mutex{sem: Semaphore{permits: nexty.NewSemaphore(1)}}
+	return &Mutex{}
 }
 
 // Lock takes the lock, waiting under ctx.
@@ -149,7 +152,28 @@ func (m *Mutex) Lock(ctx context.Context) (*Permit, error) {
 		return nil, &TaskError{Index: -1, Cause: ErrNilReceiver}
 	}
 
-	return m.sem.Acquire(ctx)
+	if err := m.mu.LockContext(ctx); err != nil {
+		return nil, err
+	}
+
+	return &Permit{mu: &m.mu}, nil
+}
+
+// LockTimeout tries immediately without allocating a timer, then waits up to
+// timeout or until ctx is done. It returns context.Cause(ctx) if ctx is done
+// or context.DeadlineExceeded if timeout expires first.
+//
+//velocity:acquires
+func (m *Mutex) LockTimeout(ctx context.Context, timeout time.Duration) (*Permit, error) {
+	if m == nil {
+		return nil, &TaskError{Index: -1, Cause: ErrNilReceiver}
+	}
+
+	if err := m.mu.LockTimeout(ctx, timeout); err != nil {
+		return nil, err
+	}
+
+	return &Permit{mu: &m.mu}, nil
 }
 
 // TryLock takes the lock if it is free, without waiting.
@@ -160,5 +184,9 @@ func (m *Mutex) TryLock() (*Permit, bool) {
 		return nil, false
 	}
 
-	return m.sem.TryAcquire()
+	if !m.mu.TryLock() {
+		return nil, false
+	}
+
+	return &Permit{mu: &m.mu}, true
 }

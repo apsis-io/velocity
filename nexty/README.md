@@ -22,13 +22,14 @@ go get github.com/apsis-io/velocity/nexty
 
 `Mutex` is an inline, cache-line-padded, zero-value-valid exclusive lock in
 `sync.Mutex`'s shape with `Lock`, `Unlock`, `TryLock`,
-`TryLockTimeout(time.Duration)`, and `LockContext(ctx)`. Never copy a `Mutex`
+`LockContext(ctx)`, and `LockTimeout(ctx, time.Duration)`. Never copy a `Mutex`
 after first use.
 
 Create a handle-backed mutex with `NewTryMutex()`. It provides the same lock
-methods, and copies of a constructed `TryMutex` share the same lock. The try
-methods return whether the lock was acquired. Unlocking an unlocked mutex
-panics.
+methods, and copies of a constructed `TryMutex` share the same lock. `LockTimeout`
+tries immediately without allocating a timer and, if contended, waits for
+whichever completes first — `ctx` (`context.Cause(ctx)`) or `timeout`
+(`context.DeadlineExceeded`). Unlocking an unlocked mutex panics.
 
 Waiters queue in arrival order. A released mutex may be taken by a running
 goroutine before the woken waiter runs, which keeps contended throughput high;
@@ -44,8 +45,8 @@ provides `TryLock`.
 to use; `NewNamedMutex()` is also available.
 
 It provides `Lock(name)`, `Unlock(name)`, `TryLock(name)`,
-`TryLockTimeout(name, timeout)`, and `LockContext(ctx, name)`. Unlocking a name
-that is not locked panics.
+`LockContext(ctx, name)`, and `LockTimeout(ctx, name, timeout)`. Unlocking a
+name that is not locked panics.
 
 Locks for names that no goroutine holds or waits for are discarded, apart from
 the bounded set of idle locks described next, so any number of distinct names
@@ -60,13 +61,14 @@ and up to one cached and one spare lock in each of its 64 shards.
 positive; zero or negative capacities panic. On 32-bit platforms, capacities
 above 67,108,863 are reduced to it.
 
-It provides `Acquire`, `Release`, `TryAcquire`, `TryAcquireTimeout`,
-`AcquireContext(ctx)`, and `Value`. `Value` reports the number of occupied
+It provides `Acquire`, `Release`, `TryAcquire`, `AcquireContext(ctx)`,
+`AcquireTimeout(ctx, d)`, and `Value`. `Value` reports the number of occupied
 slots. Releasing without an acquisition panics. Do not copy a semaphore after
 first use.
 
-All timed acquisition methods try immediately before waiting. Zero or negative
-timeouts perform a single nonblocking attempt.
+All timed acquisition methods try immediately without allocating a timer before
+waiting. If `ctx` is already done, they fail immediately without acquiring;
+otherwise zero or negative timeouts perform a single nonblocking attempt.
 
 ## OnceMutex and NamedOnceMutex
 
@@ -111,13 +113,16 @@ and `Waiting` are snapshots for monitoring, not synchronization.
 
 ## Context-aware waiting
 
-`TryMutex.LockContext`, `NamedMutex.LockContext`, `Semaphore.AcquireContext`,
-and `ControlWaitGroup.DoContext` return nil once they acquire. Otherwise they
-return `ctx.Err()` without acquiring, except that `DoContext` called with a
-live context returns `ErrAborted` once the group is aborted. As in
-`golang.org/x/sync/semaphore`, a context that is already done fails
-immediately, even if the lock is free. `OnceMutex.LockContext` and
-`ControlWaitGroup.WaitContext` still report an operation or group that has
+`Mutex.LockContext`, `TryMutex.LockContext`, `NamedMutex.LockContext`,
+`Semaphore.AcquireContext`, and `ControlWaitGroup.DoContext` return nil once
+they acquire. Otherwise they return `context.Cause(ctx)` without acquiring,
+except that `DoContext` called with a live context returns `ErrAborted` once the
+group is aborted. As in `golang.org/x/sync/semaphore`, a context that is already
+done fails immediately, even if the lock is free. `LockTimeout` and
+`AcquireTimeout` combine parent `ctx` cancellation with a lazy per-acquire
+timeout (zero timer allocation when uncontended or when `ctx`'s own deadline is
+sooner). `OnceMutex.LockContext` and `ControlWaitGroup.WaitContext` still report
+an operation or group that has
 already completed.
 
 The context is checked once before the first attempt and otherwise only while

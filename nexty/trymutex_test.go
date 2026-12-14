@@ -3,6 +3,7 @@
 package nexty
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -43,7 +44,7 @@ func TestTryMutexLockTimeout(t *testing.T) {
 	l.Lock()
 	st := time.Now().UnixNano()
 
-	l.TryLockTimeout(time.Millisecond * 10)
+	_ = l.LockTimeout(context.Background(), time.Millisecond*10)
 
 	et := time.Now().UnixNano()
 	if et-st < int64(time.Millisecond*9) {

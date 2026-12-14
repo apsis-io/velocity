@@ -56,7 +56,7 @@ type waiter struct {
 	woken    bool // asked to retry; keeps its position in the queue
 	granted  bool // a permit or a completion was handed over directly
 	canceled bool // removed by its timer or context before being granted
-	fired    bool // its timer or context callback has finished
+	fired    int  // number of armed callbacks that have finished
 }
 
 var waiterPool = sync.Pool{New: func() any {
@@ -85,7 +85,8 @@ func putWaiter(w *waiter) {
 func (w *waiter) reset() {
 	w.list = nil
 	w.since = time.Time{}
-	w.woken, w.granted, w.canceled, w.fired = false, false, false, false
+	w.woken, w.granted, w.canceled = false, false, false
+	w.fired = 0
 }
 
 func (l *waitList) pushBack(w *waiter) {
@@ -152,46 +153,53 @@ func (w *waiter) fire() {
 		w.canceled = true
 	}
 
-	w.fired = true
+	w.fired++
 	w.cond.Signal()
 	mu.Unlock()
 }
 
-// waitCancel is the cancellation source armed for one wait, if any.
+// waitCancel holds the cancellation sources armed for one wait, if any.
 type waitCancel struct {
 	timer *time.Timer
 	stop  func() bool
 }
 
-// arm starts the waiter's timer, or registers it with ctx. Timers are never
-// reused: each one belongs to the testing/synctest bubble that created it.
+// arm starts the waiter's timer, registers it with ctx, or both. When ctx
+// already carries a deadline at or before timeout, no timer is started because
+// ctx will fire first. Timers are never reused: each one belongs to the
+// testing/synctest bubble that created it.
 func (w *waiter) arm(timeout time.Duration, ctx context.Context) (c waitCancel) {
-	if timeout > 0 {
-		c.timer = time.AfterFunc(timeout, w.fireFunc)
-	} else if ctx != nil && ctx.Done() != nil {
+	if ctx != nil && ctx.Done() != nil {
 		c.stop = context.AfterFunc(ctx, w.fireFunc)
+	}
+
+	if timeout > 0 {
+		if ctx != nil {
+			if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= timeout {
+				return c
+			}
+		}
+
+		c.timer = time.AfterFunc(timeout, w.fireFunc)
 	}
 
 	return c
 }
 
-// disarm requires cond.L to be held and returns with it held. If the callback
-// has already started, it waits for the callback to finish with the waiter.
+// disarm requires cond.L to be held and returns with it held. If any armed
+// callback has already started, it waits for every running callback to finish
+// with the waiter before recycling it.
 func (w *waiter) disarm(c waitCancel) {
-	switch {
-	case c.timer != nil:
-		if c.timer.Stop() {
-			return
-		}
-	case c.stop != nil:
-		if c.stop() {
-			return
-		}
-	default:
-		return
+	need := 0
+	if c.timer != nil && !c.timer.Stop() {
+		need++
 	}
 
-	for !w.fired {
+	if c.stop != nil && !c.stop() {
+		need++
+	}
+
+	for w.fired < need {
 		w.cond.Wait()
 	}
 }

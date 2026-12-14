@@ -11,7 +11,10 @@ import "runtime"
 //
 // Frozen is shallow. A frozen []byte, map, pointer, or interface still exposes
 // whatever interior storage it points at; freezing the handle does not deep-copy
-// or seal what the value refers to. Supply a real Clone and hand out Snapshot
+// or seal what the value refers to. For byte buffers, wrap mem.RO in
+// Frozen[mem.RO] so ownership enforces lifetime (when the backing buffer may be
+// reused or dropped) while mem.RO prevents readers from mutating bytes inside
+// View. For other reference types, supply a real Clone and hand out Snapshot
 // results, or use an opaque value type, when interior mutation matters.
 func NewFrozen[T any](value T, opts ...Option[T]) (*Frozen[T], error) {
 	if len(opts) == 0 {

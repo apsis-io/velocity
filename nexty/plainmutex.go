@@ -39,14 +39,18 @@ func (m *Mutex) Lock() { m.st.lock() }
 func (m *Mutex) TryLock() bool { return m.st.tryLock() }
 
 // LockContext acquires the mutex, blocking until it is available or ctx is
-// done. It returns nil once the mutex is acquired, or ctx.Err() without
-// acquiring it. If ctx is already done, LockContext does not try to acquire.
+// done. It returns nil once the mutex is acquired, or context.Cause(ctx)
+// without acquiring it. If ctx is already done, LockContext does not try to
+// acquire.
 func (m *Mutex) LockContext(ctx context.Context) error { return m.st.lockContext(ctx) }
 
-// TryLockTimeout tries immediately, then waits up to timeout for the mutex.
-// A non-positive timeout is equivalent to TryLock.
-func (m *Mutex) TryLockTimeout(timeout time.Duration) bool {
-	return m.st.lockTimeout(timeout)
+// LockTimeout tries immediately without allocating a timer, then waits up to
+// timeout or until ctx is done. It returns nil once acquired,
+// context.Cause(ctx) if ctx is done, or context.DeadlineExceeded if timeout
+// expires first. If ctx is already done, LockTimeout does not try to acquire;
+// otherwise a non-positive timeout makes a single nonblocking attempt.
+func (m *Mutex) LockTimeout(ctx context.Context, timeout time.Duration) error {
+	return m.st.lockTimeout(ctx, timeout)
 }
 
 // Unlock releases the mutex. It panics if the mutex is unlocked.

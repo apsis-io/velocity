@@ -1,9 +1,13 @@
 package mem_test
 
 import (
+	"context"
 	"fmt"
 
+	"github.com/apsis-io/velocity/async"
 	"github.com/apsis-io/velocity/mem"
+	"github.com/apsis-io/velocity/ownership"
+	"github.com/apsis-io/velocity/pool"
 )
 
 func ExampleRO() {
@@ -37,4 +41,63 @@ func ExampleRW_SplitAt() {
 	fmt.Println(buf.RO().StringCopy())
 	// Output:
 	// headtail
+}
+
+func ExampleRW_Chunks() {
+	ctx := context.Background()
+
+	bufPool := pool.Must(pool.New(pool.Config[[]byte]{
+		New: func(context.Context) ([]byte, error) { return make([]byte, 12), nil },
+		Max: 2,
+	}))
+	defer bufPool.Close()
+
+	// Checkout a pooled buffer, split it into capacity-capped disjoint chunks
+	// via mem.RW.Chunks, and fill them concurrently with async.Runner.
+	checkout, _ := bufPool.Get(ctx)
+	raw, _ := checkout.Value()
+
+	var chunks []mem.RW
+	for chunk := range mem.NewRW(raw).Chunks(4) {
+		chunks = append(chunks, chunk)
+	}
+
+	type work struct {
+		dst mem.RW
+		tag string
+	}
+
+	items := []work{
+		{dst: chunks[0], tag: "A=1;"},
+		{dst: chunks[1], tag: "B=2;"},
+		{dst: chunks[2], tag: "C=3;"},
+	}
+
+	run := async.Must(async.New(async.Limited(3)))
+	_ = run.ForEach(ctx, items, func(_ context.Context, w work) error {
+		w.dst.CopyFrom(mem.S(w.tag))
+
+		return nil
+	})
+
+	// Freeze the filled bytes as Frozen[mem.RO]: readers cannot mutate the buffer,
+	// and Drop returns the checkout to bufPool once the last reader releases.
+	published, err := ownership.NewFrozen(
+		mem.B(raw),
+		ownership.WithDrop(func(mem.RO) error { return checkout.Release() }),
+	)
+	if err != nil {
+		_ = checkout.Release()
+		return
+	}
+
+	defer published.Release()
+
+	_ = published.WithRead(func(r mem.RO) error {
+		fmt.Println("payload:", r.StringCopy())
+
+		return nil
+	})
+	// Output:
+	// payload: A=1;B=2;C=3;
 }

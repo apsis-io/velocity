@@ -1,6 +1,7 @@
 package nexty
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -53,7 +54,7 @@ func TestSemaphoreTryTimeout(t *testing.T) {
 
 	st := time.Now().UnixNano() / 1000000
 
-	if s.TryAcquireTimeout(time.Millisecond * 15) {
+	if s.AcquireTimeout(context.Background(), time.Millisecond*15) == nil {
 		t.Error("Should not acuire!!!")
 	}
 

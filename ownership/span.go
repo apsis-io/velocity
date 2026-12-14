@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"runtime/debug"
 	"slices"
+	"time"
 
 	"github.com/apsis-io/velocity/nexty"
 	"github.com/apsis-io/velocity/traits"
@@ -34,33 +35,63 @@ const (
 )
 
 type spanConfig struct {
-	need      uint64
-	mark      uint64
-	policy    SpanPolicy
-	maxSkips  int
-	hasPolicy bool
+	need       uint64
+	mark       uint64
+	policy     SpanPolicy
+	maxSkips   int
+	hasPolicy  bool
+	timeout    time.Duration
+	hasTimeout bool
 }
 
-// SpanOption configures a multi-cell span operation and is sealed to this
-// package.
-type SpanOption interface {
-	applySpan(*spanConfig) error
+type spanOptKind uint8
+
+const (
+	spanOptInvalid spanOptKind = iota
+	spanOptNeed
+	spanOptMark
+	spanOptBackfill
+	spanOptTimeout
+)
+
+// SpanOption configures a multi-cell span operation. Construct values with
+// WithNeed, WithMark, WithBackfill, or WithTimeout; the zero value is invalid.
+type SpanOption struct {
+	kind spanOptKind
+	bits uint64
+	val  int64
 }
-
-type spanOptionFunc func(*spanConfig) error
-
-func (f spanOptionFunc) applySpan(cfg *spanConfig) error { return f(cfg) }
 
 func buildSpanConfig(opts []SpanOption) (spanConfig, error) {
 	var cfg spanConfig
 
 	for i, opt := range opts {
-		if opt == nil {
-			return cfg, &ConfigError{Option: fmt.Sprintf("span option %d", i), Reason: ErrNilOption}
-		}
+		switch opt.kind {
+		case spanOptNeed:
+			cfg.need |= opt.bits
+		case spanOptMark:
+			cfg.mark |= opt.bits
+		case spanOptBackfill:
+			maxSkips := int(opt.val)
+			if maxSkips <= 0 {
+				return cfg, &ConfigError{Option: "backfill", Reason: fmt.Errorf("maxSkips must be positive: %d", maxSkips)}
+			}
 
-		if err := opt.applySpan(&cfg); err != nil {
-			return cfg, err
+			if cfg.hasPolicy {
+				return cfg, &ConfigError{Option: "backfill", Reason: ErrDuplicateOption}
+			}
+
+			cfg.policy = SpanBackfill
+			cfg.maxSkips = maxSkips
+			cfg.hasPolicy = true
+		case spanOptTimeout:
+			d := time.Duration(opt.val)
+			if !cfg.hasTimeout || d < cfg.timeout {
+				cfg.timeout = d
+				cfg.hasTimeout = true
+			}
+		default:
+			return cfg, &ConfigError{Option: fmt.Sprintf("span option %d", i), Reason: ErrNilOption}
 		}
 	}
 
@@ -72,20 +103,14 @@ func buildSpanConfig(opts []SpanOption) (spanConfig, error) {
 // Phase 1 holds zero borrows and fences nothing. Multiple WithNeed options OR
 // together.
 func WithNeed(bits uint64) SpanOption {
-	return spanOptionFunc(func(cfg *spanConfig) error {
-		cfg.need |= bits
-		return nil
-	})
+	return SpanOption{kind: spanOptNeed, bits: bits}
 }
 
 // WithMark atomically ORs bits into every write target cell's readiness mask
 // as its borrow releases when the span succeeds or commits. Multiple WithMark
 // options OR together.
 func WithMark(bits uint64) SpanOption {
-	return spanOptionFunc(func(cfg *spanConfig) error {
-		cfg.mark |= bits
-		return nil
-	})
+	return SpanOption{kind: spanOptMark, bits: bits}
 }
 
 // WithBackfill enables SpanBackfill scheduling: a blocked span holds zero
@@ -94,21 +119,95 @@ func WithMark(bits uint64) SpanOption {
 // without acquiring all cells, the span escalates to SpanEager fencing so it
 // cannot starve.
 func WithBackfill(maxSkips int) SpanOption {
-	return spanOptionFunc(func(cfg *spanConfig) error {
-		if maxSkips <= 0 {
-			return &ConfigError{Option: "backfill", Reason: fmt.Errorf("maxSkips must be positive: %d", maxSkips)}
+	return SpanOption{kind: spanOptBackfill, val: int64(maxSkips)}
+}
+
+// WithTimeout bounds how long a span waits to acquire its cells (across both
+// Phase-1 readiness gates and Phase-2 borrow contention), without allocating a
+// timer when every cell is already ready and available.
+//
+// When waiting, whichever finishes first wins: parent ctx cancellation returns
+// context.Cause(ctx); timeout expiry returns context.DeadlineExceeded. If ctx
+// already carries a deadline at or before d, no extra timer is created. A
+// non-positive duration makes a single non-blocking acquisition attempt
+// (returning context.DeadlineExceeded if any cell is not ready or is busy,
+// without parking or fencing).
+//
+// Multiple WithTimeout options keep the tighter duration.
+func WithTimeout(d time.Duration) SpanOption {
+	return SpanOption{kind: spanOptTimeout, val: int64(d)}
+}
+
+// spanDeadline lazily starts at most one time.Timer across Phase-1 and Phase-2
+// waits of a single span acquisition. When every cell is already ready and
+// uncontended — or when ctx already carries an earlier deadline — no timer is
+// allocated.
+type spanDeadline struct {
+	timer     *time.Timer
+	ch        <-chan time.Time
+	remaining time.Duration
+	has       bool
+	immediate bool
+	fired     bool
+}
+
+func newSpanDeadline(ctx context.Context, cfg spanConfig) spanDeadline {
+	if !cfg.hasTimeout {
+		return spanDeadline{}
+	}
+
+	if cfg.timeout <= 0 {
+		return spanDeadline{has: true, immediate: true}
+	}
+
+	if ctx != nil {
+		if dl, ok := ctx.Deadline(); ok && time.Until(dl) <= cfg.timeout {
+			return spanDeadline{}
 		}
+	}
 
-		if cfg.hasPolicy {
-			return &ConfigError{Option: "backfill", Reason: ErrDuplicateOption}
-		}
+	return spanDeadline{has: true, remaining: cfg.timeout}
+}
 
-		cfg.policy = SpanBackfill
-		cfg.maxSkips = maxSkips
-		cfg.hasPolicy = true
-
+func (d *spanDeadline) arm() <-chan time.Time {
+	if !d.has || d.immediate || d.fired {
 		return nil
-	})
+	}
+
+	if d.timer == nil {
+		d.timer = time.NewTimer(d.remaining)
+		d.ch = d.timer.C
+	}
+
+	return d.ch
+}
+
+func (d *spanDeadline) expired() bool {
+	if !d.has {
+		return false
+	}
+
+	if d.immediate || d.fired {
+		return true
+	}
+
+	if d.ch == nil {
+		return false
+	}
+
+	select {
+	case <-d.ch:
+		d.fired = true
+		return true
+	default:
+		return false
+	}
+}
+
+func (d *spanDeadline) stop() {
+	if d.timer != nil {
+		d.timer.Stop()
+	}
 }
 
 // spanRegMu serializes only the brief registration phase of multi-cell spans
@@ -285,7 +384,7 @@ func registerOwnersReadyGate[T any](
 	return gate, waiters, nil
 }
 
-func awaitOwnersReadyGate[T any](ctx context.Context, gate *readyGate, owners []*Owner[T], waiters []*readyWaiter) error {
+func awaitOwnersReadyGate[T any](ctx context.Context, gate *readyGate, owners []*Owner[T], waiters []*readyWaiter, dl *spanDeadline) error {
 	if gate == nil {
 		return nil
 	}
@@ -296,6 +395,13 @@ func awaitOwnersReadyGate[T any](ctx context.Context, gate *readyGate, owners []
 	default:
 	}
 
+	if dl.expired() {
+		unregisterOwnerReadyWaiters(owners, waiters)
+		return context.DeadlineExceeded
+	}
+
+	timerCh := dl.arm()
+
 	select {
 	case <-gate.ready:
 		return nil
@@ -305,6 +411,12 @@ func awaitOwnersReadyGate[T any](ctx context.Context, gate *readyGate, owners []
 	case <-ctx.Done():
 		unregisterOwnerReadyWaiters(owners, waiters)
 		return context.Cause(ctx)
+	case <-timerCh:
+		dl.fired = true
+
+		unregisterOwnerReadyWaiters(owners, waiters)
+
+		return context.DeadlineExceeded
 	}
 }
 
@@ -397,7 +509,7 @@ func tryAcquireOwnersAll[T any](owners []*Owner[T], kind borrowKind, entries []s
 	return nil, nil
 }
 
-func awaitOwnersSpan[T any](ctx context.Context, w *spanWaiter, owners []*Owner[T], entries []spanEntry) error {
+func awaitOwnersSpan[T any](ctx context.Context, w *spanWaiter, owners []*Owner[T], entries []spanEntry, dl *spanDeadline) error {
 	if w == nil {
 		return nil
 	}
@@ -408,6 +520,13 @@ func awaitOwnersSpan[T any](ctx context.Context, w *spanWaiter, owners []*Owner[
 	default:
 	}
 
+	if dl.expired() {
+		releaseOwnerEntries(owners, entries, 0)
+		return context.DeadlineExceeded
+	}
+
+	timerCh := dl.arm()
+
 	select {
 	case <-w.ready:
 		return nil
@@ -417,18 +536,45 @@ func awaitOwnersSpan[T any](ctx context.Context, w *spanWaiter, owners []*Owner[
 	case <-ctx.Done():
 		releaseOwnerEntries(owners, entries, 0)
 		return context.Cause(ctx)
+	case <-timerCh:
+		dl.fired = true
+
+		releaseOwnerEntries(owners, entries, 0)
+
+		return context.DeadlineExceeded
 	}
 }
 
-func acquireOwnersPhase2[T any](ctx context.Context, owners []*Owner[T], kind borrowKind, cfg spanConfig, entries []spanEntry) error {
+func acquireOwnersPhase2[T any](ctx context.Context, owners []*Owner[T], kind borrowKind, cfg spanConfig, entries []spanEntry, dl *spanDeadline) error {
 	if len(owners) == 0 {
 		return nil
+	}
+
+	if dl.immediate {
+		if err := ctx.Err(); err != nil {
+			return context.Cause(ctx)
+		}
+
+		_, err := tryAcquireOwnersAll(owners, kind, entries)
+		if err == nil {
+			return nil
+		}
+
+		if errors.Is(err, ErrConflict) {
+			return context.DeadlineExceeded
+		}
+
+		return err
 	}
 
 	if cfg.policy == SpanBackfill {
 		for skips := 0; skips < cfg.maxSkips; skips++ {
 			if err := ctx.Err(); err != nil {
 				return context.Cause(ctx)
+			}
+
+			if dl.expired() {
+				return context.DeadlineExceeded
 			}
 
 			changed, err := tryAcquireOwnersAll(owners, kind, entries)
@@ -440,10 +586,15 @@ func acquireOwnersPhase2[T any](ctx context.Context, owners []*Owner[T], kind bo
 				return err
 			}
 
+			timerCh := dl.arm()
+
 			select {
 			case <-changed:
 			case <-ctx.Done():
 				return context.Cause(ctx)
+			case <-timerCh:
+				dl.fired = true
+				return context.DeadlineExceeded
 			}
 		}
 	}
@@ -452,12 +603,16 @@ func acquireOwnersPhase2[T any](ctx context.Context, owners []*Owner[T], kind bo
 		return context.Cause(ctx)
 	}
 
+	if dl.expired() {
+		return context.DeadlineExceeded
+	}
+
 	w, err := registerOwnersSpan(owners, kind, entries)
 	if err != nil {
 		return err
 	}
 
-	return awaitOwnersSpan(ctx, w, owners, entries)
+	return awaitOwnersSpan(ctx, w, owners, entries, dl)
 }
 
 func releaseOwnerEntries[T any](owners []*Owner[T], entries []spanEntry, mark uint64) {
@@ -541,12 +696,15 @@ func spanMut[T, R any](
 		}
 	}
 
+	dl := newSpanDeadline(ctx, cfg)
+	defer dl.stop()
+
 	gate, waiters, err := registerOwnersReadyGate(ctx, owners, cfg.need, onDemand)
 	if err != nil {
 		return zero[R](), err
 	}
 
-	if err := awaitOwnersReadyGate(ctx, gate, owners, waiters); err != nil {
+	if err := awaitOwnersReadyGate(ctx, gate, owners, waiters, &dl); err != nil {
 		return zero[R](), err
 	}
 
@@ -561,7 +719,7 @@ func spanMut[T, R any](
 		entries = make([]spanEntry, len(owners))
 	}
 
-	if err := acquireOwnersPhase2(ctx, owners, borrowWrite, cfg, entries); err != nil {
+	if err := acquireOwnersPhase2(ctx, owners, borrowWrite, cfg, entries, &dl); err != nil {
 		return zero[R](), err
 	}
 
@@ -641,12 +799,23 @@ func spanMutAsync[T, R any](
 		}
 	}
 
+	dl := newSpanDeadline(ctx, cfg)
+
 	cloned := slices.Clone(owners)
 
 	gate, waiters, err := registerOwnersReadyGate(ctx, cloned, cfg.need, onDemand)
 	if err != nil {
 		f.Complete(zero[R](), err)
 		return f
+	}
+
+	if dl.immediate && gate != nil {
+		if err := awaitOwnersReadyGate(ctx, gate, cloned, waiters, &dl); err != nil {
+			f.Complete(zero[R](), err)
+			return f
+		}
+
+		gate = nil
 	}
 
 	entries := make([]spanEntry, len(cloned))
@@ -658,7 +827,19 @@ func spanMutAsync[T, R any](
 	)
 
 	if gate == nil && len(cloned) > 0 {
-		if cfg.policy == SpanEager {
+		switch {
+		case dl.immediate:
+			_, tryErr := tryAcquireOwnersAll(cloned, borrowWrite, entries)
+			if tryErr == nil {
+				preGranted = true
+			} else if errors.Is(tryErr, ErrConflict) {
+				f.Complete(zero[R](), context.DeadlineExceeded)
+				return f
+			} else {
+				f.Complete(zero[R](), tryErr)
+				return f
+			}
+		case cfg.policy == SpanEager:
 			w, err = registerOwnersSpan(cloned, borrowWrite, entries)
 			if err != nil {
 				f.Complete(zero[R](), err)
@@ -666,7 +847,7 @@ func spanMutAsync[T, R any](
 			}
 
 			preFenced = true
-		} else {
+		default:
 			_, tryErr := tryAcquireOwnersAll(cloned, borrowWrite, entries)
 			if tryErr == nil {
 				preGranted = true
@@ -678,8 +859,10 @@ func spanMutAsync[T, R any](
 	}
 
 	runAsyncFuture(f, func() (R, error) {
+		defer dl.stop()
+
 		if gate != nil {
-			if err := awaitOwnersReadyGate(ctx, gate, cloned, waiters); err != nil {
+			if err := awaitOwnersReadyGate(ctx, gate, cloned, waiters, &dl); err != nil {
 				return zero[R](), err
 			}
 		}
@@ -687,11 +870,11 @@ func spanMutAsync[T, R any](
 		switch {
 		case preGranted:
 		case preFenced:
-			if err := awaitOwnersSpan(ctx, w, cloned, entries); err != nil {
+			if err := awaitOwnersSpan(ctx, w, cloned, entries, &dl); err != nil {
 				return zero[R](), err
 			}
 		default:
-			if err := acquireOwnersPhase2(ctx, cloned, borrowWrite, cfg, entries); err != nil {
+			if err := acquireOwnersPhase2(ctx, cloned, borrowWrite, cfg, entries, &dl); err != nil {
 				return zero[R](), err
 			}
 		}
@@ -747,12 +930,15 @@ func spanView[T, R any](
 		}
 	}
 
+	dl := newSpanDeadline(ctx, cfg)
+	defer dl.stop()
+
 	gate, waiters, err := registerOwnersReadyGate(ctx, owners, cfg.need, onDemand)
 	if err != nil {
 		return zero[R](), err
 	}
 
-	if err := awaitOwnersReadyGate(ctx, gate, owners, waiters); err != nil {
+	if err := awaitOwnersReadyGate(ctx, gate, owners, waiters, &dl); err != nil {
 		return zero[R](), err
 	}
 
@@ -767,7 +953,7 @@ func spanView[T, R any](
 		entries = make([]spanEntry, len(owners))
 	}
 
-	if err := acquireOwnersPhase2(ctx, owners, borrowRead, cfg, entries); err != nil {
+	if err := acquireOwnersPhase2(ctx, owners, borrowRead, cfg, entries, &dl); err != nil {
 		return zero[R](), err
 	}
 
@@ -837,12 +1023,23 @@ func spanViewAsync[T, R any](
 		}
 	}
 
+	dl := newSpanDeadline(ctx, cfg)
+
 	cloned := slices.Clone(owners)
 
 	gate, waiters, err := registerOwnersReadyGate(ctx, cloned, cfg.need, onDemand)
 	if err != nil {
 		f.Complete(zero[R](), err)
 		return f
+	}
+
+	if dl.immediate && gate != nil {
+		if err := awaitOwnersReadyGate(ctx, gate, cloned, waiters, &dl); err != nil {
+			f.Complete(zero[R](), err)
+			return f
+		}
+
+		gate = nil
 	}
 
 	entries := make([]spanEntry, len(cloned))
@@ -854,7 +1051,19 @@ func spanViewAsync[T, R any](
 	)
 
 	if gate == nil && len(cloned) > 0 {
-		if cfg.policy == SpanEager {
+		switch {
+		case dl.immediate:
+			_, tryErr := tryAcquireOwnersAll(cloned, borrowRead, entries)
+			if tryErr == nil {
+				preGranted = true
+			} else if errors.Is(tryErr, ErrConflict) {
+				f.Complete(zero[R](), context.DeadlineExceeded)
+				return f
+			} else {
+				f.Complete(zero[R](), tryErr)
+				return f
+			}
+		case cfg.policy == SpanEager:
 			w, err = registerOwnersSpan(cloned, borrowRead, entries)
 			if err != nil {
 				f.Complete(zero[R](), err)
@@ -862,7 +1071,7 @@ func spanViewAsync[T, R any](
 			}
 
 			preFenced = true
-		} else {
+		default:
 			_, tryErr := tryAcquireOwnersAll(cloned, borrowRead, entries)
 			if tryErr == nil {
 				preGranted = true
@@ -874,8 +1083,10 @@ func spanViewAsync[T, R any](
 	}
 
 	runAsyncFuture(f, func() (R, error) {
+		defer dl.stop()
+
 		if gate != nil {
-			if err := awaitOwnersReadyGate(ctx, gate, cloned, waiters); err != nil {
+			if err := awaitOwnersReadyGate(ctx, gate, cloned, waiters, &dl); err != nil {
 				return zero[R](), err
 			}
 		}
@@ -883,11 +1094,11 @@ func spanViewAsync[T, R any](
 		switch {
 		case preGranted:
 		case preFenced:
-			if err := awaitOwnersSpan(ctx, w, cloned, entries); err != nil {
+			if err := awaitOwnersSpan(ctx, w, cloned, entries, &dl); err != nil {
 				return zero[R](), err
 			}
 		default:
-			if err := acquireOwnersPhase2(ctx, cloned, borrowRead, cfg, entries); err != nil {
+			if err := acquireOwnersPhase2(ctx, cloned, borrowRead, cfg, entries, &dl); err != nil {
 				return zero[R](), err
 			}
 		}
@@ -936,6 +1147,9 @@ func ownSpanMut[T any](
 		}
 	}
 
+	dl := newSpanDeadline(ctx, cfg)
+	defer dl.stop()
+
 	cloned := slices.Clone(owners)
 
 	gate, waiters, err := registerOwnersReadyGate(ctx, cloned, cfg.need, onDemand)
@@ -943,12 +1157,12 @@ func ownSpanMut[T any](
 		return nil, err
 	}
 
-	if err := awaitOwnersReadyGate(ctx, gate, cloned, waiters); err != nil {
+	if err := awaitOwnersReadyGate(ctx, gate, cloned, waiters, &dl); err != nil {
 		return nil, err
 	}
 
 	entries := make([]spanEntry, len(cloned))
-	if err := acquireOwnersPhase2(ctx, cloned, borrowWrite, cfg, entries); err != nil {
+	if err := acquireOwnersPhase2(ctx, cloned, borrowWrite, cfg, entries, &dl); err != nil {
 		return nil, err
 	}
 
@@ -1001,6 +1215,9 @@ func ownSpanView[T any](
 		}
 	}
 
+	dl := newSpanDeadline(ctx, cfg)
+	defer dl.stop()
+
 	cloned := slices.Clone(owners)
 
 	gate, waiters, err := registerOwnersReadyGate(ctx, cloned, cfg.need, onDemand)
@@ -1008,12 +1225,12 @@ func ownSpanView[T any](
 		return nil, err
 	}
 
-	if err := awaitOwnersReadyGate(ctx, gate, cloned, waiters); err != nil {
+	if err := awaitOwnersReadyGate(ctx, gate, cloned, waiters, &dl); err != nil {
 		return nil, err
 	}
 
 	entries := make([]spanEntry, len(cloned))
-	if err := acquireOwnersPhase2(ctx, cloned, borrowRead, cfg, entries); err != nil {
+	if err := acquireOwnersPhase2(ctx, cloned, borrowRead, cfg, entries, &dl); err != nil {
 		return nil, err
 	}
 
@@ -1219,7 +1436,7 @@ func registerReadyGate(ctx context.Context, targets []spanTarget) (*readyGate, [
 	return gate, waiters, nil
 }
 
-func awaitReadyGate(ctx context.Context, gate *readyGate, targets []spanTarget, waiters []*readyWaiter) error {
+func awaitReadyGate(ctx context.Context, gate *readyGate, targets []spanTarget, waiters []*readyWaiter, dl *spanDeadline) error {
 	if gate == nil {
 		return nil
 	}
@@ -1230,6 +1447,13 @@ func awaitReadyGate(ctx context.Context, gate *readyGate, targets []spanTarget, 
 	default:
 	}
 
+	if dl.expired() {
+		unregisterReadyWaiters(targets, waiters)
+		return context.DeadlineExceeded
+	}
+
+	timerCh := dl.arm()
+
 	select {
 	case <-gate.ready:
 		return nil
@@ -1239,6 +1463,12 @@ func awaitReadyGate(ctx context.Context, gate *readyGate, targets []spanTarget, 
 	case <-ctx.Done():
 		unregisterReadyWaiters(targets, waiters)
 		return context.Cause(ctx)
+	case <-timerCh:
+		dl.fired = true
+
+		unregisterReadyWaiters(targets, waiters)
+
+		return context.DeadlineExceeded
 	}
 }
 
@@ -1331,7 +1561,7 @@ func tryAcquireTargetsAll(targets []spanTarget, entries []spanEntry) (<-chan str
 	return nil, nil
 }
 
-func awaitTargetsSpan(ctx context.Context, w *spanWaiter, targets []spanTarget, entries []spanEntry) error {
+func awaitTargetsSpan(ctx context.Context, w *spanWaiter, targets []spanTarget, entries []spanEntry, dl *spanDeadline) error {
 	if w == nil {
 		return nil
 	}
@@ -1342,6 +1572,13 @@ func awaitTargetsSpan(ctx context.Context, w *spanWaiter, targets []spanTarget, 
 	default:
 	}
 
+	if dl.expired() {
+		releaseSpanEntries(targets, entries, false)
+		return context.DeadlineExceeded
+	}
+
+	timerCh := dl.arm()
+
 	select {
 	case <-w.ready:
 		return nil
@@ -1351,18 +1588,45 @@ func awaitTargetsSpan(ctx context.Context, w *spanWaiter, targets []spanTarget, 
 	case <-ctx.Done():
 		releaseSpanEntries(targets, entries, false)
 		return context.Cause(ctx)
+	case <-timerCh:
+		dl.fired = true
+
+		releaseSpanEntries(targets, entries, false)
+
+		return context.DeadlineExceeded
 	}
 }
 
-func acquireTargetsPhase2(ctx context.Context, targets []spanTarget, cfg spanConfig, entries []spanEntry) error {
+func acquireTargetsPhase2(ctx context.Context, targets []spanTarget, cfg spanConfig, entries []spanEntry, dl *spanDeadline) error {
 	if len(targets) == 0 {
 		return nil
+	}
+
+	if dl.immediate {
+		if err := ctx.Err(); err != nil {
+			return context.Cause(ctx)
+		}
+
+		_, err := tryAcquireTargetsAll(targets, entries)
+		if err == nil {
+			return nil
+		}
+
+		if errors.Is(err, ErrConflict) {
+			return context.DeadlineExceeded
+		}
+
+		return err
 	}
 
 	if cfg.policy == SpanBackfill {
 		for skips := 0; skips < cfg.maxSkips; skips++ {
 			if err := ctx.Err(); err != nil {
 				return context.Cause(ctx)
+			}
+
+			if dl.expired() {
+				return context.DeadlineExceeded
 			}
 
 			changed, err := tryAcquireTargetsAll(targets, entries)
@@ -1374,10 +1638,15 @@ func acquireTargetsPhase2(ctx context.Context, targets []spanTarget, cfg spanCon
 				return err
 			}
 
+			timerCh := dl.arm()
+
 			select {
 			case <-changed:
 			case <-ctx.Done():
 				return context.Cause(ctx)
+			case <-timerCh:
+				dl.fired = true
+				return context.DeadlineExceeded
 			}
 		}
 	}
@@ -1386,12 +1655,16 @@ func acquireTargetsPhase2(ctx context.Context, targets []spanTarget, cfg spanCon
 		return context.Cause(ctx)
 	}
 
+	if dl.expired() {
+		return context.DeadlineExceeded
+	}
+
 	w, err := registerTargetsSpan(targets, entries)
 	if err != nil {
 		return err
 	}
 
-	return awaitTargetsSpan(ctx, w, targets, entries)
+	return awaitTargetsSpan(ctx, w, targets, entries, dl)
 }
 
 func releaseSpanEntries(targets []spanTarget, entries []spanEntry, commit bool) {
@@ -1420,8 +1693,8 @@ type Span struct {
 }
 
 // NewSpan constructs an empty heterogeneous multi-cell Span. Span-level
-// options (WithNeed, WithMark, WithBackfill) apply as defaults to all enrolled
-// targets.
+// options (WithNeed, WithMark, WithBackfill, WithTimeout) apply as defaults to
+// all enrolled targets.
 func NewSpan(opts ...SpanOption) *Span {
 	cfg, err := buildSpanConfig(opts)
 	return &Span{cfg: cfg, cfgErr: err}
@@ -1775,6 +2048,9 @@ func (s *Span) Acquire(ctx context.Context) (*SpanLease, error) {
 	s.busy = true
 	s.mu.Unlock()
 
+	dl := newSpanDeadline(ctx, cfg)
+	defer dl.stop()
+
 	gate, waiters, err := registerReadyGate(ctx, targets)
 	if err != nil {
 		s.mu.Lock()
@@ -1784,7 +2060,7 @@ func (s *Span) Acquire(ctx context.Context) (*SpanLease, error) {
 		return nil, err
 	}
 
-	if err := awaitReadyGate(ctx, gate, targets, waiters); err != nil {
+	if err := awaitReadyGate(ctx, gate, targets, waiters, &dl); err != nil {
 		s.mu.Lock()
 		s.busy = false
 		s.mu.Unlock()
@@ -1793,7 +2069,7 @@ func (s *Span) Acquire(ctx context.Context) (*SpanLease, error) {
 	}
 
 	entries := make([]spanEntry, len(targets))
-	if err := acquireTargetsPhase2(ctx, targets, cfg, entries); err != nil {
+	if err := acquireTargetsPhase2(ctx, targets, cfg, entries, &dl); err != nil {
 		s.mu.Lock()
 		s.busy = false
 		s.mu.Unlock()
@@ -1880,6 +2156,8 @@ func (s *Span) RunAsync(ctx context.Context, fn func() error) *traits.Future[str
 	s.busy = true
 	s.mu.Unlock()
 
+	dl := newSpanDeadline(ctx, cfg)
+
 	gate, waiters, err := registerReadyGate(ctx, targets)
 	if err != nil {
 		s.mu.Lock()
@@ -1888,6 +2166,19 @@ func (s *Span) RunAsync(ctx context.Context, fn func() error) *traits.Future[str
 		f.Complete(struct{}{}, err)
 
 		return f
+	}
+
+	if dl.immediate && gate != nil {
+		if err := awaitReadyGate(ctx, gate, targets, waiters, &dl); err != nil {
+			s.mu.Lock()
+			s.busy = false
+			s.mu.Unlock()
+			f.Complete(struct{}{}, err)
+
+			return f
+		}
+
+		gate = nil
 	}
 
 	entries := make([]spanEntry, len(targets))
@@ -1899,7 +2190,27 @@ func (s *Span) RunAsync(ctx context.Context, fn func() error) *traits.Future[str
 	)
 
 	if gate == nil && len(targets) > 0 {
-		if cfg.policy == SpanEager {
+		switch {
+		case dl.immediate:
+			_, tryErr := tryAcquireTargetsAll(targets, entries)
+			if tryErr == nil {
+				preGranted = true
+			} else if errors.Is(tryErr, ErrConflict) {
+				s.mu.Lock()
+				s.busy = false
+				s.mu.Unlock()
+				f.Complete(struct{}{}, context.DeadlineExceeded)
+
+				return f
+			} else {
+				s.mu.Lock()
+				s.busy = false
+				s.mu.Unlock()
+				f.Complete(struct{}{}, tryErr)
+
+				return f
+			}
+		case cfg.policy == SpanEager:
 			w, err = registerTargetsSpan(targets, entries)
 			if err != nil {
 				s.mu.Lock()
@@ -1911,7 +2222,7 @@ func (s *Span) RunAsync(ctx context.Context, fn func() error) *traits.Future[str
 			}
 
 			preFenced = true
-		} else {
+		default:
 			_, tryErr := tryAcquireTargetsAll(targets, entries)
 			if tryErr == nil {
 				preGranted = true
@@ -1927,8 +2238,10 @@ func (s *Span) RunAsync(ctx context.Context, fn func() error) *traits.Future[str
 	}
 
 	runAsyncFuture(f, func() (struct{}, error) {
+		defer dl.stop()
+
 		if gate != nil {
-			if err := awaitReadyGate(ctx, gate, targets, waiters); err != nil {
+			if err := awaitReadyGate(ctx, gate, targets, waiters, &dl); err != nil {
 				s.mu.Lock()
 				s.busy = false
 				s.mu.Unlock()
@@ -1940,7 +2253,7 @@ func (s *Span) RunAsync(ctx context.Context, fn func() error) *traits.Future[str
 		switch {
 		case preGranted:
 		case preFenced:
-			if err := awaitTargetsSpan(ctx, w, targets, entries); err != nil {
+			if err := awaitTargetsSpan(ctx, w, targets, entries, &dl); err != nil {
 				s.mu.Lock()
 				s.busy = false
 				s.mu.Unlock()
@@ -1948,7 +2261,7 @@ func (s *Span) RunAsync(ctx context.Context, fn func() error) *traits.Future[str
 				return struct{}{}, err
 			}
 		default:
-			if err := acquireTargetsPhase2(ctx, targets, cfg, entries); err != nil {
+			if err := acquireTargetsPhase2(ctx, targets, cfg, entries, &dl); err != nil {
 				s.mu.Lock()
 				s.busy = false
 				s.mu.Unlock()

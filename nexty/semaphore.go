@@ -89,36 +89,49 @@ func (s *Semaphore) releaseSlow() {
 // TryAcquire acquires an available slot without waiting.
 func (s *Semaphore) TryAcquire() bool { return s.lock.tryAcquire(s.limit) }
 
-// TryAcquireTimeout tries immediately, then waits up to d for a slot.
-// A non-positive duration is equivalent to TryAcquire.
-func (s *Semaphore) TryAcquireTimeout(d time.Duration) bool {
-	return s.lock.tryAcquire(s.limit) || d > 0 && s.acquireWait(d, nil)
+// AcquireTimeout tries immediately without allocating a timer, then waits up to
+// d or until ctx is done. It returns nil once a slot is acquired,
+// context.Cause(ctx) if ctx is done, or context.DeadlineExceeded if d expires
+// first. If ctx is already done, AcquireTimeout does not try to acquire;
+// otherwise a non-positive duration makes a single nonblocking attempt.
+func (s *Semaphore) AcquireTimeout(ctx context.Context, d time.Duration) error {
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+
+	if s.lock.tryAcquire(s.limit) || (d > 0 && s.acquireWait(d, ctx)) {
+		return nil
+	}
+
+	return cancelErr(ctx)
 }
 
 // AcquireContext acquires a slot, blocking until one is available or ctx is
-// done. It returns nil once a slot is acquired, or ctx.Err() without acquiring
-// one. If ctx is already done, AcquireContext does not try to acquire.
+// done. It returns nil once a slot is acquired, or context.Cause(ctx) without
+// acquiring one. If ctx is already done, AcquireContext does not try to acquire.
 func (s *Semaphore) AcquireContext(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
 	}
 
 	if s.lock.tryAcquire(s.limit) || s.acquireWait(0, ctx) {
 		return nil
 	}
 
-	return ctx.Err()
+	return context.Cause(ctx)
 }
 
-// acquireWait waits for a slot as Acquire does, for at most a positive
-// timeout or until ctx is done.
+// acquireWait waits for a slot as Acquire does, bounded by a positive timeout,
+// a non-nil ctx, or both.
 func (s *Semaphore) acquireWait(timeout time.Duration, ctx context.Context) bool {
 	if s.limit == 1 {
 		return s.lock.acquireSlow(1, timeout, ctx) == acquired
 	}
 
+	hadTimeout := timeout > 0
+
 	var start time.Time
-	if timeout > 0 {
+	if hadTimeout {
 		start = time.Now()
 	}
 
@@ -128,11 +141,15 @@ func (s *Semaphore) acquireWait(timeout time.Duration, ctx context.Context) bool
 
 	ok := s.lock.tryAcquire(s.limit)
 	if !ok {
-		if timeout > 0 {
+		if hadTimeout {
 			timeout -= time.Since(start)
+			if timeout <= 0 {
+				s.gate.unlock()
+				return false
+			}
 		}
 
-		ok = (timeout > 0 || ctx != nil) && s.lock.acquireSlow(s.limit, timeout, ctx) == acquired
+		ok = s.lock.acquireSlow(s.limit, timeout, ctx) == acquired
 	}
 
 	s.gate.unlock()

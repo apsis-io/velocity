@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/apsis-io/velocity/mem"
 	"github.com/apsis-io/velocity/ownership"
 )
 
@@ -61,4 +62,46 @@ func ExampleOwner_Snapshot() {
 	snapshot[0] = 9
 	fmt.Println(snapshot)
 	// Output: [9 2]
+}
+
+func ExampleNewFrozen_memRO() {
+	backing := []byte("alpha=1;beta=2")
+	recycled := false
+
+	// Frozen[mem.RO] pairs lifetime enforcement (backing is recycled only after
+	// every reader releases) with byte immutability (readers cannot write through mem.RO).
+	frozen, _ := ownership.NewFrozen(
+		mem.B(backing),
+		ownership.WithDrop(func(mem.RO) error {
+			clear(backing)
+
+			recycled = true
+
+			return nil
+		}),
+	)
+
+	reader2, _ := frozen.Clone()
+
+	val, _ := frozen.View(func(r mem.RO) (int64, error) {
+		_, after, _ := mem.Cut(r, mem.S("beta="))
+
+		return mem.ParseInt(after, 10, 64)
+	})
+	_ = frozen.Release()
+
+	fmt.Println("val:", val, "recycled-after-first:", recycled)
+
+	_ = reader2.WithRead(func(r mem.RO) error {
+		fmt.Println("len:", r.Len())
+
+		return nil
+	})
+	_ = reader2.Release()
+
+	fmt.Println("recycled-after-last:", recycled)
+	// Output:
+	// val: 2 recycled-after-first: false
+	// len: 14
+	// recycled-after-last: true
 }

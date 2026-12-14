@@ -32,9 +32,9 @@ func (o *Once) doSlow(f func()) {
 }
 
 // DoContext is like Do, but if another goroutine is currently executing f,
-// DoContext stops waiting when ctx is done and returns ctx.Err(). If ctx is
-// already done and Once has not completed, DoContext returns ctx.Err() without
-// running f.
+// DoContext stops waiting when ctx is done and returns context.Cause(ctx). If
+// ctx is already done and Once has not completed, DoContext returns
+// context.Cause(ctx) without running f.
 func (o *Once) DoContext(ctx context.Context, f func()) error {
 	if o.om.state.Load() == onceDone {
 		return nil

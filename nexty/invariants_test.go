@@ -169,7 +169,7 @@ func TestLastCanceledWaiterClearsHandoff(t *testing.T) {
 		m.lock()
 
 		done := make(chan bool)
-		go func() { done <- m.lockTimeout(time.Second) }()
+		go func() { done <- m.lockTimeout(context.Background(), time.Second) == nil }()
 
 		synctest.Wait()
 		m.state.Or(stateStarving)
@@ -218,7 +218,7 @@ func TestNamedMutexCollisionsAndLongKeys(t *testing.T) {
 		}
 		m.Unlock(key)
 
-		if !m.TryLockTimeout(key, 0) {
+		if m.LockTimeout(context.Background(), key, 0) != nil {
 			t.Errorf("key %q could not be reacquired", key)
 		}
 		m.Unlock(key)
@@ -291,7 +291,7 @@ func TestSemaphoreMisusedReleaseWindow(t *testing.T) {
 	}{
 		{"Acquire", func(s *Semaphore) bool { s.Acquire(); return true }},
 		{"AcquireContext", func(s *Semaphore) bool { return s.AcquireContext(context.Background()) == nil }},
-		{"TryAcquireTimeout", func(s *Semaphore) bool { return s.TryAcquireTimeout(time.Hour) }},
+		{"AcquireTimeout", func(s *Semaphore) bool { return s.AcquireTimeout(context.Background(), time.Hour) == nil }},
 	}
 	for _, a := range acquirers {
 		for _, capacity := range []int{1, 2} {
@@ -393,7 +393,7 @@ func TestSemaphoreWaiterGivesUpDuringMisusedRelease(t *testing.T) {
 		name    string
 		acquire func(*Semaphore) bool
 	}{
-		{"TryAcquireTimeout", func(s *Semaphore) bool { return s.TryAcquireTimeout(time.Second) }},
+		{"AcquireTimeout", func(s *Semaphore) bool { return s.AcquireTimeout(context.Background(), time.Second) == nil }},
 		{"AcquireContext", func(s *Semaphore) bool {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
