@@ -38,8 +38,8 @@ package failsafeown
 
 import (
 	"context"
-	"github.com/apsis-io/nexty"
 
+	"github.com/apsis-io/velocity/nexty"
 	"github.com/apsis-io/velocity/ownership"
 	failsafe "github.com/failsafe-go/failsafe-go"
 )
