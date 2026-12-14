@@ -16,9 +16,9 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 | `mem` | `.../velocity/mem` | stdlib only | root |
 | `traits` | `.../velocity/traits` | stdlib only | root |
 | `opcodes` / `opruntime` | `.../velocity/opcodes`, `.../opruntime` | stdlib only | root |
-| `analysis` (`velocityvet`) | `github.com/apsis-io/velocity/analysis` | `x/tools` (separate `go.mod`) | `analysis/v0.2.2` |
-| `failsafeown` | `github.com/apsis-io/velocity/failsafeown` | `failsafe-go`, `velocity` | `failsafeown/v0.2.8` |
-| `teleos` | `github.com/apsis-io/velocity/teleos` | stdlib only (`converge` uses `velocity`) | `teleos/v0.4.4` |
+| `analysis` (`velocityvet`) | `github.com/apsis-io/velocity/analysis` | `x/tools` (separate `go.mod`) | `analysis/v0.19.0` |
+| `failsafeown` | `github.com/apsis-io/velocity/failsafeown` | `failsafe-go`, `velocity` | `failsafeown/v0.19.0` |
+| `teleos` | `github.com/apsis-io/velocity/teleos` | stdlib only (`converge` uses `velocity`) | `teleos/v0.19.0` |
 
 ## 2. Hard Invariants (Do Not Violate)
 
@@ -272,4 +272,4 @@ err = world.WithSpanWrite(ctx, footprint, placeBuilding,
 - **Style**: `gofmt` + `golangci-lint` (`wsl_v5` whitespace rules configured in `.golangci.yml`). Always run `just wsl` (or `golangci-lint run --fix ./...`) before committing.
 - **Full check**: `just check` runs `fmt`, `vet` (`GOTOOLCHAIN=go1.27.1` for `staticcheck`), `wsl`, `lint` (`velocityvet`), `test`, `analysis`, `race`, `debug` (`-tags=velocitydebug -race`), and `examples`.
 - **Extra `nexty` CI checks**: `go test -tags=nexty_spin -race -shuffle=on ./nexty/...` and `GOARCH=386 go test -shuffle=on ./nexty/...`.
-- **Submodule release order**: tag & push root `vX.Y.Z` first, then bump `teleos` and `failsafeown` via `GOPROXY=direct go get github.com/apsis-io/velocity@vX.Y.Z && go mod tidy`, verify, commit, and tag `teleos/v*` & `failsafeown/v*`.
+- **Submodule release order**: all released modules share the same version `vX.Y.Z` — tag & push root `vX.Y.Z` first, then bump `teleos` and `failsafeown` via `GOPROXY=direct go get github.com/apsis-io/velocity@vX.Y.Z && go mod tidy`, verify, commit, and tag `analysis/vX.Y.Z`, `teleos/vX.Y.Z`, and `failsafeown/vX.Y.Z`.

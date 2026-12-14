@@ -153,7 +153,7 @@ returned by `Borrow`, `BorrowMut`, `NewLease`, `pool.Get`, `async.Mutex.Lock`,
 `Semaphore.Acquire`, `Span.Acquire`, `OwnSpan*`, etc.:
 
 ```sh
-go install github.com/apsis-io/velocity/analysis/cmd/velocityvet@v0.2.2
+go install github.com/apsis-io/velocity/analysis/cmd/velocityvet@v0.19.0
 go vet -vettool=velocityvet ./...
 ```
 
