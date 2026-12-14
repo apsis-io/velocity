@@ -52,10 +52,27 @@ func ExampleRW_Chunks() {
 	}))
 	defer bufPool.Close()
 
+	// Scope unwinds the pool checkout on any early failure; Disarm transfers
+	// responsibility to Frozen's Drop once publishing succeeds.
+	scope := ownership.NewScope()
+	defer scope.Close()
+
 	// Checkout a pooled buffer, split it into capacity-capped disjoint chunks
 	// via mem.RW.Chunks, and fill them concurrently with async.Runner.
-	checkout, _ := bufPool.Get(ctx)
-	raw, _ := checkout.Value()
+	checkout, err := bufPool.Get(ctx)
+	if err != nil {
+		return
+	}
+
+	if err := scope.OwnCloser(checkout); err != nil {
+		_ = checkout.Release()
+		return
+	}
+
+	raw, err := checkout.Value()
+	if err != nil {
+		return
+	}
 
 	var chunks []mem.RW
 	for chunk := range mem.NewRW(raw).Chunks(4) {
@@ -74,11 +91,13 @@ func ExampleRW_Chunks() {
 	}
 
 	run := async.Must(async.New(async.Limited(3)))
-	_ = run.ForEach(ctx, items, func(_ context.Context, w work) error {
+	if err := run.ForEach(ctx, items, func(_ context.Context, w work) error {
 		w.dst.CopyFrom(mem.S(w.tag))
 
 		return nil
-	})
+	}); err != nil {
+		return
+	}
 
 	// Freeze the filled bytes as Frozen[mem.RO]: readers cannot mutate the buffer,
 	// and Drop returns the checkout to bufPool once the last reader releases.
@@ -87,9 +106,10 @@ func ExampleRW_Chunks() {
 		ownership.WithDrop(func(mem.RO) error { return checkout.Release() }),
 	)
 	if err != nil {
-		_ = checkout.Release()
 		return
 	}
+
+	scope.Disarm()
 
 	defer published.Release()
 

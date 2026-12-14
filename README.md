@@ -337,26 +337,47 @@ Go 1.27 (`iter.Seq`, `hash/maphash`, `encoding.TextAppender`).
 ### Composing `pool` + `async` + `mem` + `ownership`
 
 ```go
-checkout, _ := bufPool.Get(ctx)
-raw, _ := checkout.Value()
+scope := ownership.NewScope()
+defer scope.Close()
+
+checkout, err := bufPool.Get(ctx)
+if err != nil {
+    return nil, err
+}
+if err := scope.OwnCloser(checkout); err != nil {
+    _ = checkout.Release()
+    return nil, err
+}
+
+raw, err := checkout.Value()
+if err != nil {
+    return nil, err
+}
 
 // Split into capacity-capped disjoint chunks and populate in parallel:
 var chunks []mem.RW
 for c := range mem.NewRW(raw).Chunks(4) {
     chunks = append(chunks, c)
 }
-_ = run.ForEach(ctx, workItems, func(_ context.Context, w work) error {
+if err := run.ForEach(ctx, workItems, func(_ context.Context, w work) error {
     w.dst.CopyFrom(mem.S(w.tag))
     return nil
-})
+}); err != nil {
+    return nil, err
+}
 
 // Publish read-only: ownership guards lifetime (returns checkout on last Release),
 // mem.RO guards byte immutability inside View.
-published, _ := ownership.NewFrozen(
+published, err := ownership.NewFrozen(
     mem.B(raw),
     ownership.WithDrop(func(mem.RO) error { return checkout.Release() }),
 )
-defer published.Release()
+if err != nil {
+    return nil, err
+}
+
+scope.Disarm()
+return published, nil
 ```
 
 ---

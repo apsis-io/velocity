@@ -212,17 +212,24 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 
 ## 5. Canonical Multi-Package Recipes
 
-### Pooled buffer → parallel `mem.RW.Chunks` → `Frozen[mem.RO]`
+### Pooled buffer → parallel `mem.RW.Chunks` → `Frozen[mem.RO]` (with `Scope` unwind)
 ```go
+scope := ownership.NewScope()
+defer scope.Close()
+
 checkout, err := bufPool.Get(ctx)
 if err != nil {
     return nil, err
 }
 
-raw, err := checkout.Value()
-if err != nil {
+if err := scope.OwnCloser(checkout); err != nil {
     _ = checkout.Release()
     return nil, err
+}
+
+raw, err := checkout.Value()
+if err != nil {
+    return nil, err // scope.Close releases checkout
 }
 
 var chunks []mem.RW
@@ -231,8 +238,7 @@ for c := range mem.NewRW(raw).Chunks(chunkSize) {
 }
 
 if err := runner.ForEach(ctx, jobs, fillChunk); err != nil {
-    _ = checkout.Release()
-    return nil, err
+    return nil, err // scope.Close releases checkout
 }
 
 frozen, err := ownership.NewFrozen(
@@ -240,9 +246,10 @@ frozen, err := ownership.NewFrozen(
     ownership.WithDrop(func(mem.RO) error { return checkout.Release() }),
 )
 if err != nil {
-    _ = checkout.Release()
-    return nil, err
+    return nil, err // scope.Close releases checkout
 }
+
+scope.Disarm() // frozen's Drop now owns checkout
 
 return frozen, nil // callers read via frozen.View; last Release returns buffer to bufPool
 ```
