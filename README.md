@@ -480,9 +480,13 @@ Full docs: [`teleos/README.md`](teleos/README.md).
 Head-to-head benchmarks against `x/sync`, `conc`, `hunch`, and singleflight
 libraries live in [`benchmarks/README.md`](benchmarks/README.md). Measured
 in-module costs:
-- `ownership` scoped `View`/`Mutate`: **0 allocs**, ~41–43 ns; construct + release: 1 alloc, ~104 ns.
-- `mem.RO` `Cut`/`Equal`/`ParseInt`/`Hash`: **0 allocs**, ~6–38 ns.
-- `teleos` `Engine.Step`: ~78 ns converged, ~120 ns open frontier.
+- `ownership` scoped `View`/`Mutate`: **0 allocs**, ~43–44 ns; construct + release: ~86 ns, 2 allocs (the second is the drop net's cleanup argument).
+- `mem.RO` `Cut`/`Equal`/`ParseInt`/`Hash`: **0 allocs**, ~6–29 ns.
+- `teleos` `Engine.Step`: ~13 ns converged, ~45 ns open frontier.
+- `focus` parallel set/get: 1 alloc, ~50 ns; `Update` counter: ~144 ns against a 18 ns `atomic` floor.
+- `async.Spawn`: ~353 ns per started task with a droppable `*Future`, against ~272 ns for a raw `go` + `WaitGroup`.
+
+Cross-library tables and the reasoning behind every delta: [`benchmarks/README.md`](benchmarks/README.md).
 
 All timing and lifecycle visibility flows through caller-supplied `Hooks` and
 caller `context.Context`. Note that `dedupe` rounds derive from

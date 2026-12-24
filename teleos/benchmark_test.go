@@ -53,7 +53,9 @@ func BenchmarkEngineStepConverged(b *testing.B) {
 }
 
 func BenchmarkEngineStepOpenFrontier(b *testing.B) {
-	engine, err := New(Config[benchWorld, string]{Plan: anonStage(benchPlan())})
+	// The pass budget otherwise exhausts at 256 steps and turns the bench
+	// terminal; a frontier forever is the steady state being measured.
+	engine, err := New(Config[benchWorld, string]{Plan: anonStage(benchPlan()), MaxPasses: 1 << 62})
 	if err != nil {
 		b.Fatal(err)
 	}

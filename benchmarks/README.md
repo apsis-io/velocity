@@ -70,64 +70,88 @@ Fairness rules the benchmarks follow, so the deltas mean something:
 Indicative only — measured on one machine, not authoritative.
 
 ```
-Intel(R) Xeon(R) CPU E5-2690 v4 @ 2.60GHz · linux/amd64 · go1.27.0
+Intel(R) Xeon(R) CPU E5-2690 v4 @ 2.60GHz · linux/amd64 · go1.27.5
 hunch v1.1.3 · go-singleflightx v0.3.2 · resenje.org/singleflight v0.4.3 · x/sync v0.22.0 · conc v0.3.0
-median of -count=5
+median of -count=5 · December 2026
 ```
 
 **Dedupe, uncontended** (sequential, one key)
 
 | | ns/op | B/op | allocs/op |
 |---|---|---|---|
-| x/sync | 170 | 80 | 1 |
-| samber | 176 | 80 | 1 |
-| janos | 1081 | 336 | 6 |
-| velocity `Do` | 1303 | 440 | 6 |
-| velocity `DoShared` | 1460 | 576 | 8 |
+| x/sync | 156 | 80 | 1 |
+| samber | 160 | 80 | 1 |
+| janos | 1020 | 336 | 6 |
+| velocity `Do` | 1261 | 552 | 6 |
+| velocity `DoShared` | 1542 | 776 | 10 |
 
 **Dedupe, contended** (`RunParallel`, one shared key)
 
 | | ns/op | B/op | allocs/op |
 |---|---|---|---|
-| x/sync | 282 | 76 | 0 |
-| samber | 284 | 76 | 0 |
-| janos | 345 | 12 | 0 |
-| velocity `Do` | 1002 | 340 | 4 |
+| x/sync | 272 | 76 | 0 |
+| samber | 269 | 76 | 0 |
+| janos | 338 | 10 | 0 |
+| velocity `Do` | 963 | 430 | 4 |
 
 **Async gather** (8 trivial tasks)
 
 | | ns/op | B/op | allocs/op |
 |---|---|---|---|
-| errgroup | 3467 | 856 | 35 |
-| velocity `Unlimited` | 4443 | 1496 | 19 |
-| velocity `Limited(4)` | 6123 | 1608 | 20 |
-| hunch | 8343 | 1960 | 34 |
+| errgroup | 3417 | 856 | 35 |
+| velocity `Unlimited` | 4030 | 1688 | 22 |
+| velocity `Limited(4)` | 5832 | 1800 | 23 |
+| hunch | 8078 | 1960 | 34 |
 
 **ErrGroup** (8 functions, first-error semantics)
 
-| | unlimited ns/op | allocs | limit 4 ns/op | allocs |
-|---|---|---|---|---|
-| x/sync errgroup | 3206 | 20 | 4847 | 21 |
-| velocity `ErrGroup` | 3386 | 12 | 4760 | 13 |
+| | unlimited ns/op | B/op | allocs | limit 4 ns/op | B/op | allocs |
+|---|---|---|---|---|---|---|
+| x/sync errgroup | 3085 | 560 | 20 | 4576 | 672 | 21 |
+| velocity `ErrGroup` | 3572 | 960 | 15 | 4930 | 1072 | 16 |
 
 **Async map** (one function over a collection, 8 workers)
 
 | | 8 items ns/op | 1024 items ns/op | B/op at 1024 | allocs/op |
 |---|---|---|---|---|
-| errgroup pool | 3226 | 28439 | 8992 | 20 |
-| conc `MapErr` | 3232 | 32748 | 8592 | 16 |
-| velocity `Map` | 3991 | 42872 | 9720 | 20 |
+| errgroup pool | 3217 | 27530 | 8992 | 20 |
+| conc `MapErr` | 3155 | 32207 | 8592 | 16 |
+| velocity `Map` | 4235 | 43264 | 9875 | 24 |
 
 **dedupe backends**, all three workloads (ns/op, median of 5)
 
 | | uncontended | one shared key | key per goroutine |
 |---|---|---|---|
-| `WithXsyncBackend` (default) | 1287 | **988** | **482** |
-| `WithMutexBackend` | **1222** | 1091 | 1117 |
-| `WithSharded(8)` | 1320 | 1124 | 593 |
+| `WithXsyncBackend` (default) | 1259 | **964** | **530** |
+| `WithMutexBackend` | **1172** | 1013 | 1258 |
+| `WithSharded(8)` | 1250 | 1063 | 533 |
 
-Allocations are flat per backend across all three: mutex and sharded 5 (416 B)
-uncontended, xsync 6 (440 B).
+Allocations are flat per backend across all three: mutex and sharded 5 (528 B)
+uncontended, xsync 6 (552 B).
+
+**Focus, parallel set/get** (256-key working set, `RunParallel`)
+
+| | ns/op | B/op | allocs/op |
+|---|---|---|---|
+| velocity `Focus` | 50 | 24 | 1 |
+| `RWMutex` + map | 96 | 0 | 0 |
+| `sync.Map` | 99 | 72 | 2 |
+
+**Focus, parallel counter** (read-modify-write on one key)
+
+| | ns/op | B/op | allocs/op |
+|---|---|---|---|
+| `atomic.Int64` | 18 | 0 | 0 |
+| `RWMutex` + map | 107 | 0 | 0 |
+| velocity `Focus.Update` | 144 | 24 | 1 |
+
+**Spawn** (one fire-and-forget task per parallel iteration)
+
+| | ns/op | B/op | allocs/op |
+|---|---|---|---|
+| `go` + WaitGroup | 272 | 32 | 2 |
+| conc `WaitGroup` | 284 | 48 | 2 |
+| velocity `Spawn` | 353 | 255 | 4 |
 
 ## What the numbers mean
 
@@ -140,11 +164,11 @@ a separate goroutine so a caller can abandon it, which means a goroutine spawn
 and a `context.WithCancel` per call. They are not faster because they are better
 written — they are faster because they cannot do this.
 
-`Do` is now ~220 ns over janos at the same six allocations: the round's `call`,
+`Do` is now ~240 ns over janos at the same six allocations: the round's `call`,
 its `done` channel, the `context.WithCancel` that backs `Cancel` and
 all-callers-left cancellation, the leader goroutine's closure, and the registry
 entry. The ownership handle that used to be built into every round is now
-opt-in: `DoShared` costs ~160 ns and two allocations more, and a group
+opt-in: `DoShared` costs ~280 ns and four allocations more, and a group
 configured with a result `Drop` pays a further ~150 ns for the per-round cell
 that runs it once, after the last caller releases. An earlier design built that
 cell on every `Do` whether or not anything would ever drop it; the comparison
@@ -208,9 +232,9 @@ of those, it is the right tool.
 `Gather` used to derive a cancellable context it never cancelled (unlike
 `Race`/`FirstSuccess`, which do use it to stop siblings) and allocated an error
 slice even when nothing failed. Removing both took it from 23 to 19 allocations
-and narrowed the gap to errgroup from 1.5x to 1.3x.
+and narrowed the gap to errgroup to ~18%.
 
-**`ErrGroup` matches errgroup within noise and allocates ~40% less**,
+**`ErrGroup` runs ~16% over errgroup and allocates ~25% less**,
 while also recovering panics, passing the context, skipping functions
 submitted after failure, and collecting every error. Two things it took to
 get there: `sync.WaitGroup.Add` + `go` rather than `WaitGroup.Go`, whose
@@ -220,7 +244,7 @@ context, which cost ~250 ns per contended permit and bought only an earlier
 return for a submitter stuck behind functions that ignore cancellation —
 which x/sync does not offer either.
 
-**`Map` trails conc by ~31% at 1024 items, and is cancellable where conc is
+**`Map` trails conc by ~34% at 1024 items, and is cancellable where conc is
 not.** All three arms dispatch the same way — a fixed pool pulling indices from
 an atomic counter — and all three now write a bare `R` per item. An earlier
 `Map` wrote a 48-byte `Outcome` per item so a caller could learn which items
@@ -229,7 +253,7 @@ now travel out of band as one `*ItemError` per failure in the joined error,
 and the success path touches only the result slot. Per-item clock reads for
 `Hooks` are skipped when no hook is set.
 
-**That 31% is not all design, and ~8% of it is a bug fix.** `Map` used to
+**That 34% is not all design, and ~8% of it is a bug fix.** `Map` used to
 record an item's outcome by writing it after the call, which silently skipped
 any item whose function ended through `runtime.Goexit` — so a task that never
 ran was reported as a task that returned a zero value, and a worker that stopped
@@ -237,7 +261,7 @@ took the items it would have claimed next with it. Recording happens in a
 `defer` now, once per item, which measures at about **7.8 ns per item**:
 33.3 µs → 42.9 µs at 1024 items on this machine, with `Gather` unchanged as a
 control. Before the fix `Map` was within ~8% of conc; it is the defer, and
-nothing else, that moved it to ~31%. Paying 8 ns an item to stop the package
+nothing else, that widened it to today's ~34%. Paying 8 ns an item to stop the package
 reporting a success that did not happen is the right side of that trade, and the
 number is here so the trade is visible rather than assumed. See the entry in
 [`docs/decisions.md`](../docs/decisions.md).
@@ -249,13 +273,13 @@ defer landed in `Gather`, where it is absorbed by a goroutine spawn and is
 invisible at −0.9%. The comparison above is from the root module's
 `BenchmarkMapVersusGather`, which is the only one that runs both at 1024.)
 
-**`Limited(4)` costs ~38% over `Unlimited`** for 8 trivial tasks. The permit
+**`Limited(4)` costs ~45% over `Unlimited`** for 8 trivial tasks. The permit
 channel is not free. With real task bodies that overhead is amortized away, but
 bounding concurrency is not a no-op and should be a deliberate choice.
 
 **The backend default is xsync, and the choice is workload-dependent.** xsync is
-~1.9x mutex when many goroutines register distinct keys, and ~10% faster on a
-single contended key — but it *loses* ~8% uncontended and costs one extra
+~2.4x mutex when many goroutines register distinct keys, and ~5% faster on a
+single contended key — but it *loses* ~7% uncontended and costs one extra
 allocation in every workload. xsync is the default because the payoff is
 asymmetric: the win where it wins is much larger than the loss where it loses,
 and code reaching for a dedup library usually has concurrency.
