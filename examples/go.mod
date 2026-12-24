@@ -3,7 +3,7 @@ module github.com/apsis-io/velocity/examples
 go 1.27.5
 
 require (
-	github.com/apsis-io/velocity v0.21.0
+	github.com/apsis-io/velocity v0.22.0
 	github.com/apsis-io/velocity/teleos v0.0.0-00010101000000-000000000000
 )
 

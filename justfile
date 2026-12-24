@@ -121,7 +121,7 @@ step VERSION SUMMARY="":
     # 2. Bump every nested module that requires velocity onto the fresh tag.
     #    analysis does not require velocity (it only ships the analyzer), so
     #    it is tagged without being bumped.
-    for mod in teleos failsafeown benchmarks; do
+    for mod in teleos failsafeown benchmarks examples; do
         (cd "$mod" && GOPROXY=direct go get github.com/apsis-io/velocity@"$ver" && go mod tidy)
     done
 
@@ -133,7 +133,7 @@ step VERSION SUMMARY="":
     go -C benchmarks vet ./...
 
     # 4. One bump commit, three nested tags, everything pushed.
-    git add teleos/go.mod teleos/go.sum failsafeown/go.mod failsafeown/go.sum benchmarks/go.mod benchmarks/go.sum
+    git add teleos/go.mod teleos/go.sum failsafeown/go.mod failsafeown/go.sum benchmarks/go.mod benchmarks/go.sum examples/go.mod examples/go.sum
     git commit -m "chore(teleos,failsafeown,benchmarks): bump velocity to $ver"
     for mod in analysis teleos failsafeown; do
         git tag -a "$mod/$ver" -m "$msg"
