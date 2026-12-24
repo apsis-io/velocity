@@ -39,6 +39,7 @@ AI/agent-oriented API reference, see [`for_llm.md`](for_llm.md).
 | static leak checking for borrows, leases, permits, and checkouts | [`analysis` (`velocityvet`)](#static-leak-checking-velocityvet) — separate module |
 | `failsafe-go` policies that release discarded `*ownership.Owner[T]` results | [`failsafeown`](#failsafeown) — separate module |
 | level-triggered invariant convergence daemon + entropy test harness | [`teleos`](#teleos) — separate module |
+| worked multi-package scenarios (pipeline, sharded staging, resilient client, reconciler) | [`examples`](examples/) — separate module |
 
 ### Shared rules
 
