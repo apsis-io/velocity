@@ -59,7 +59,7 @@ func TestTracingContextReachesEveryTaskShape(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	f := runner.Submit(ctx, func(ctx context.Context) (int, error) {
+	f := runner.Spawn(ctx, func(ctx context.Context) (int, error) {
 		record(ctx)
 
 		return 0, nil
@@ -83,7 +83,7 @@ func TestHooksCarrySpanCompletion(t *testing.T) {
 
 	runner, err := async.New(async.Limited(1), async.WithHooks(async.Hooks{
 		OnTaskComplete: func(index int, label string, waited, duration time.Duration, err error) {
-			// A Submit task: not a member of a collection, so no index and
+			// A Spawn task: not a member of a collection, so no index and
 			// no label; uncontended, so no permit wait.
 			if index != -1 || label != "" || waited != 0 || err != nil {
 				t.Errorf("hook = (%d, %q, %v, %v, %v)", index, label, waited, duration, err)
@@ -96,7 +96,7 @@ func TestHooksCarrySpanCompletion(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	f := runner.Submit(context.Background(), func(context.Context) (int, error) {
+	f := runner.Spawn(context.Background(), func(context.Context) (int, error) {
 		time.Sleep(time.Millisecond)
 
 		return 7, nil

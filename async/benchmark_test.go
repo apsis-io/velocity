@@ -111,16 +111,16 @@ func BenchmarkErrGroupGoVersusGoContext(b *testing.B) {
 	})
 }
 
-// BenchmarkSubmit measures the whole life of a submitted task — submit, run,
+// BenchmarkSpawn measures the whole life of a spawned task — submit, run,
 // resolve, and the Await that collects it — rather than the submission alone.
-// A benchmark that stopped at Submit would be measuring a function whose
-// result nobody uses, and Submit is only worth its cost if the handle is cheap
+// A benchmark that stopped at Spawn would be measuring a function whose
+// result nobody uses, and Spawn is only worth its cost if the handle is cheap
 // enough to hand back.
 //
 // The hook variant is the interesting half: the timing around fn is paid only
 // when a hook is installed, and a task that is asynchronous has no caller
 // waiting at the return to absorb that cost.
-func BenchmarkSubmit(b *testing.B) {
+func BenchmarkSpawn(b *testing.B) {
 	work := func(context.Context) (int, error) { return 1, nil }
 
 	b.Run("no hooks", func(b *testing.B) {
@@ -130,7 +130,7 @@ func BenchmarkSubmit(b *testing.B) {
 		b.ReportAllocs()
 
 		for b.Loop() {
-			f := run.Submit(ctx, work)
+			f := run.Spawn(ctx, work)
 			_, _ = f.Await(ctx)
 		}
 	})
@@ -145,7 +145,7 @@ func BenchmarkSubmit(b *testing.B) {
 		b.ReportAllocs()
 
 		for b.Loop() {
-			f := run.Submit(ctx, work)
+			f := run.Spawn(ctx, work)
 			_, _ = f.Await(ctx)
 		}
 	})

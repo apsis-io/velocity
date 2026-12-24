@@ -206,7 +206,7 @@ outcomes, err = run.GatherFuncs(ctx, fetchA, fetchB)
 first, err := run.FirstSuccess(ctx, tasks...)   // or Race for first completion
 results, err := run.Map(ctx, items, process)    // fixed pool of Limit workers, ordered []R
 err = run.ForEach(ctx, items, visit)            // or ForEachFuncs(ctx, fn1, fn2)
-f := run.Submit(ctx, fetch)                     // *traits.Future[T], droppable
+f := run.Spawn(ctx, fetch)                      // *traits.Future[T], droppable
 res, err := f.Await(ctx)
 ```
 

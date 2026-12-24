@@ -76,13 +76,13 @@ var expectedFiringSites = map[string]bool{
 	"exec":    true,
 	// The task half. Gather and Map report each task, race reports each
 	// completion, cancelRemaining reports the items Gather never claimed, and
-	// Submit reports its one task including a panic or a Goexit, which reach
+	// Spawn reports its one task including a panic or a Goexit, which reach
 	// the hook from the deferred function that resolves the handle.
 	"Gather":          true,
 	"Map":             true,
 	"race":            true,
 	"cancelRemaining": true,
-	"Submit":          true,
+	"Spawn":           true,
 }
 
 // Deliberately absent, and the reason the population is sites and not methods:
@@ -296,7 +296,7 @@ func TestErrGroupHookCountsMatchTheContract(t *testing.T) {
 			},
 		},
 		{
-			// Submitted, then discarded by a context that was already done.
+			// Spawnted, then discarded by a context that was already done.
 			// The caller handed over a function, so it is reported.
 			name: "GoContext, caller's context already done",
 			want: 1,
@@ -308,7 +308,7 @@ func TestErrGroupHookCountsMatchTheContract(t *testing.T) {
 					t.Error("a function ran against a finished context")
 					return nil
 				}) {
-					t.Error("GoContext submitted against a finished context")
+					t.Error("GoContext spawned against a finished context")
 				}
 			},
 		},
@@ -341,10 +341,10 @@ func TestErrGroupHookCountsMatchTheContract(t *testing.T) {
 				<-started
 
 				if eg.TryGo(func(context.Context) error {
-					t.Error("TryGo submitted with no permit free")
+					t.Error("TryGo spawned with no permit free")
 					return nil
 				}) {
-					t.Error("TryGo submitted with no permit free")
+					t.Error("TryGo spawned with no permit free")
 				}
 			},
 		},
@@ -357,7 +357,7 @@ func TestErrGroupHookCountsMatchTheContract(t *testing.T) {
 					t.Error("a function ran after the group finished")
 					return nil
 				}) {
-					t.Error("TryGo submitted to a finished group")
+					t.Error("TryGo spawned to a finished group")
 				}
 			},
 		},

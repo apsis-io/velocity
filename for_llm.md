@@ -25,16 +25,16 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 1. **Never pass `nil` `context.Context`** — APIs reject it with `ErrNilContext`.
 2. **Release every `//velocity:acquires` handle on every path** — `velocityvet` (`lostrelease`) statically fails on leaked `*ReadBorrow`, `*WriteBorrow`, `*Lease`, `*SpanLease`, `*OwnSpan*`, `*pool.Checkout`, `*async.Permit`.
 3. **Never treat `ownership` borrows as locks**:
-   - `View` / `Mutate` / `Borrow` / `BorrowMut` **never wait**; conflicting access returns `ErrConflict` immediately.
+   - `Owner.View` / `Mutate` / `Borrow` / `BorrowMut` **never wait**; conflicting access returns `ErrConflict` immediately. (The same method names on `Shards`/`ShardMap` take `ctx` and wait — see §4.)
    - If callers must wait: use `async.Mutex` / `async.RWMutex` / `nexty.Mutex`, or `Owner.MutateAsync` / `ViewAsync` / `Span*` for queued borrows.
-4. **Callbacks in `ownership` must return normally** (do not panic or call `runtime.Goexit`). `async` and `dedupe` recover panics into `*traits.Panic` and detect `Goexit` as `traits.ErrCallbackExit`.
+4. **`ownership` does not recover panics or poison state**: scoped borrows (`View`, `Mutate`, `Span*`) release their borrow on unwind (and skip `WithMark` bits on abnormal exit), but let panics propagate and leave `*T` as-is if `Mutate` panicked mid-write. `async` and `dedupe` recover panics into `*traits.Panic` and detect `Goexit` as `traits.ErrCallbackExit`.
 5. **Drain pending async borrows before ending an `Owner`**: `MutateAsync`/`ViewAsync` increment `State.Pending`; `Release`, `Move`, `Detach`, `IntoShared`, `Freeze`, and `Map` return `ErrConflict` while `Pending > 0`. Either `Await` first or call `Seal()` to reject queued submissions with `ErrSealed`.
 6. **`Frozen[T]` is shallow**: freezing `[]byte`, `map`, or `*Struct` does not seal interior storage. For read-only byte buffers, wrap `mem.RO` in `ownership.Frozen[mem.RO]`.
 7. **`mem.RO` aliasing rule**:
    - Never mutate a `[]byte` while any `mem.RO` built via `mem.B(b)` is being read.
    - `RO` never exposes an aliasing `string`; call `StringCopy()` or `BytesCopy()` to retain data past the backing buffer's lifetime.
    - Do not use a `mem.B`-backed `RO` as a Go `map` key if the backing slice can mutate; use `StringCopy()` or hash with `RO.Hash(seed)`.
-8. **`async.Runner` limit is explicit**: pass `async.Limited(n)` (`n > 0`) or `async.Unlimited`. `Runner.Submit` starts one goroutine per call (not bounded by `Limit`).
+8. **`async.Runner` is stateless** (`Limited(n)` is per-operation, not a shared worker pool): each batch call (`Map`, `ForEach`, `Gather`, `Race`, `Broadcast`, `ErrGroup`) gets its own concurrency bound `n`, so nested calls on the same Runner never deadlock. `Runner.Spawn` starts one goroutine per call, not bounded by `Limit` (it inherits Hooks and panic/`Goexit` recovery); to bound multiple ad-hoc submissions in a loop, use `r.ErrGroup(ctx)` or `async.Semaphore`.
 9. **`resilience` bounds**: `MaxAttempts: 0` requires a `ctx` deadline; otherwise returns `ErrInvalidPolicy` wrapping `ErrNoBound`. All give-ups wrap `ErrGaveUp` via `*RetryError`.
 10. **`failsafeown` hedges**: identify arms via `e.IsHedge()`, **never** `e.Hedges() > 0`. Always configure `CancelIf(func(_ *ownership.Owner[T], err error) bool { return err == nil })` so a fast-failing arm does not cancel a slower succeeding arm.
 11. **`OwnSpan*` cannot `Detach()`**: `Detach()` returns `ErrSpanDetach`; release the owner to release underlying cell borrows.
@@ -78,7 +78,7 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 - `NewLease[T](v T, release func(T) error) (*Lease[T], error)` — `Value()`, `Held()`, `Move()`, `MoveInto(dst)`, `Release()`, `Close()`.
 
 **`Owner[T]` Methods**
-- Scoped (0 allocs, non-blocking): `View[R](func(T) (R, error)) (R, error)`, `WithRead(func(T) error) error`, `Mutate[R](func(*T) (R, error)) (R, error)`, `WithWrite(func(*T) error) error`, `MutateAndMark[R](mark uint64, ...)`, `WithWriteAndMark(mark uint64, ...)`.
+- Scoped (0 allocs, non-blocking, no `ctx` — never wait): `View[R](fn func(T) (R, error)) (R, error)`, `WithRead(fn func(T) error) error`, `Mutate[R](fn func(*T) (R, error)) (R, error)`, `WithWrite(fn func(*T) error) error`, `MutateAndMark[R](mark uint64, fn func(*T) (R, error)) (R, error)`, `WithWriteAndMark(mark uint64, fn func(*T) error) error`.
 - Queued async: `MutateAsync[R](ctx, fn) *traits.Future[R]`, `ViewAsync[R](ctx, fn) *traits.Future[R]`, `WithWriteAsync(ctx, fn)`, `WithReadAsync(ctx, fn)`.
 - Explicit borrows (`//velocity:acquires`): `Borrow() (*ReadBorrow[T], error)`, `BorrowMut() (*WriteBorrow[T], error)`.
 - Lifecycle & transitions: `Move()`, `IntoShared()`, `Freeze()`, `Map[U](fn, opts...)`, `Detach() (T, error)`, `Snapshot() (T, error)`, `Seal()`, `Drained() <-chan struct{}`, `Release()`, `Close()`, `State()`, `Ready() uint64`, `MarkReady(bits uint64) error`.
@@ -91,9 +91,13 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 - `NewShards[T](values ...T) *Shards[T]`, `NewShardsWith[T](values []T, opts ...Option[T]) (*Shards[T], error)`
 - `NewShardMap[K comparable, T any](opts ...ShardMapOption[K, T]) (*ShardMap[K, T], error)`:
   - `WithShardFactory(func(K) T)`, `WithShardOptions(opts...)`, `WithDemandHook(func(K, uint64))`
-- Single-cell ops on `Shards`/`ShardMap`: `Cell`, `Lookup`/`Delete` (`ShardMap`), `View`, `WithRead`, `Mutate`, `WithWrite`, `MutateAndMark`, `WithWriteAndMark`, `Ready`, `MarkReady`, `Release`, `Close`.
+- Single-cell ops on `Shards[T]`/`ShardMap[K, T]` — **`ctx` comes first and they wait under `ctx`** when the cell is busy or fenced by a pending span (`Shards` takes `idx int` where `ShardMap` takes `key K`):
+  - `View[R](ctx, key, fn func(T) (R, error)) (R, error)`, `WithRead(ctx, key, fn func(T) error) error`
+  - `Mutate[R](ctx, key, fn func(*T) (R, error)) (R, error)`, `WithWrite(ctx, key, fn func(*T) error) error`
+  - `MutateAndMark[R](ctx, key, mark uint64, fn func(*T) (R, error)) (R, error)`, `WithWriteAndMark(ctx, key, mark uint64, fn func(*T) error) error`
+  - Plus `Cell`, `Lookup`/`Delete` (`ShardMap`), `Ready`, `MarkReady`, `Release`, `Close`.
 - Multi-cell span ops on `Shards`/`ShardMap` (and top-level `SpanMut`/`SpanView`/`WithSpanWrite`/`WithSpanRead`/`SpanMutAsync`/`SpanViewAsync` over `[]*Owner[T]`):
-  - `SpanMut[R](ctx, keysOrIndices, fn, opts...)`, `SpanView[R](...)`, `WithSpanWrite`, `WithSpanRead`, `SpanMutAsync`, `SpanViewAsync`.
+  - `SpanMut[R](ctx, keysOrIndices, fn func([]*T) (R, error), opts ...SpanOption) (R, error)` — `fn` sees the cells in the order the keys/indices were passed; `SpanView[R](ctx, keysOrIndices, fn func([]T) (R, error), opts ...SpanOption)`; `WithSpanWrite(ctx, keysOrIndices, fn func([]*T) error, opts ...SpanOption) error`; `WithSpanRead(ctx, keysOrIndices, fn func([]T) error, opts ...SpanOption) error`; `SpanMutAsync`/`SpanViewAsync` share these shapes and return `*traits.Future[R]`.
   - `Shards` also has `SpanRangeMut`/`SpanRangeView` and `SpanAllMut`/`SpanAllView` and `Index[K](key)`.
   - `SpanOption`: `WithNeed(bits uint64)` (wait without holding borrows until all cells have `bits`), `WithMark(bits uint64)` (OR `bits` on commit), `WithBackfill(maxSkips int)` (FIFO fairness cap avoiding convoys), `WithTimeout(d time.Duration)` (lazy acquisition bound shared across Phase 1 & Phase 2; 0 timer allocs when uncontended; `d <= 0` for non-blocking try returning `context.DeadlineExceeded`).
 - Heterogeneous spans:
@@ -113,20 +117,22 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 ### `async`
 
 - `r, err := async.New(async.Limited(n), async.WithHooks(hooks))` (or `async.Must(...)`; `async.Unlimited`).
-- `r.Gather[T](ctx, tasks...) ([]Outcome[T], error)` / `r.GatherFuncs[T](ctx, fns...)`
-- `r.Map[T, R](ctx, items, fn) ([]R, error)` — inspect per-item errors with `async.Failures(err) []*ItemError`.
-- `r.ForEach[T](ctx, items, fn) error` / `r.ForEachFuncs(ctx, fns...) error`
-- `r.FirstSuccess[T]` / `r.FirstSuccessFuncs[T]` / `r.Race[T]` / `r.RaceFuncs[T]`
-- `r.Broadcast[T, R](ctx, owner, workers...) ([]Outcome[R], error)`
-- `r.Submit[T](ctx, fn) *traits.Future[T]`
-- `eg, egCtx := r.ErrGroup(ctx)` — `Go`, `GoContext` (returns `bool` whether admitted), `TryGo`, `Wait` (first err), `WaitContext(ctx)`, `Errors()` (all joined).
+- `r.Map[T, R](ctx, items []T, fn func(context.Context, T) (R, error)) ([]R, error)` — inspect per-item errors with `async.Failures(err) []*ItemError`.
+- `r.ForEach[T](ctx, items []T, fn func(context.Context, T) error) error` / `r.ForEachFuncs(ctx, fns ...func(context.Context) error) error`
+- `Task[T]` is `struct{ Label string; Run func(context.Context) (T, error) }` (or `async.Named[T](label, run)`):
+  - `r.Gather[T](ctx, tasks ...Task[T]) ([]Outcome[T], error)` / `r.GatherFuncs[T](ctx, fns ...func(context.Context) (T, error))`
+  - `r.Race[T](ctx, tasks ...Task[T]) (Outcome[T], error)` / `r.RaceFuncs[T](ctx, fns ...func(context.Context) (T, error))`
+  - `r.FirstSuccess[T](ctx, tasks ...Task[T]) (Outcome[T], error)` / `r.FirstSuccessFuncs[T](ctx, fns ...func(context.Context) (T, error))`
+- `r.Broadcast[T, R](ctx, input *ownership.Owner[T], workers ...func(context.Context, T) (R, error)) ([]Outcome[R], error)`
+- `r.Spawn[T](ctx, fn func(context.Context) (T, error)) *traits.Future[T]` — one goroutine per call, not bounded by `Limit` (Invariant 8).
+- `eg, egCtx := r.ErrGroup(ctx)` — `Go(fn func(context.Context) error)`, `GoContext(ctx, fn) bool`, `GoCtx(ctx, fn) bool`, `TryGo(fn) bool` (the bool forms report whether the task was admitted; a rejected fn never runs), `Wait() error` (first err), `WaitContext(ctx) error`, `Errors() error` (all joined).
 - `var g async.Group` — `Go(func()) error`, `Wait()`, `Close(ctx) error`.
 - `async.Start(fn).Then(fn2).Run(ctx)` — typed `Pipeline`.
 - `q := async.NewQueue[T](cap)` — `Push`, `TryPush`, `PushAsync`, `Pop`, `TryPop`, `PopAsync`, `Close`, `Closed`, `Len`.
 - `var of async.OnceFuture[T]` — `Resolve(fn)`, `Await(ctx, fn)`.
 - Locks (return `*Permit` with `Release()`, tracked by `velocityvet`):
   - `async.Mutex` (zero-value valid, inline `nexty.Mutex`; or `async.NewMutex()`): `Lock(ctx)`, `LockTimeout(ctx, d)`, `TryLock()`
-  - `async.NewRWMutex()` (`Lock(ctx)`, `RLock(ctx)`, `TryLock()`, `TryRLock()`)
+  - `async.RWMutex` (zero-value valid — `var rw async.RWMutex` works, like `async.Mutex`; or `async.NewRWMutex()`): `Lock(ctx)`, `RLock(ctx)`, `TryLock()`, `TryRLock()` — writer-priority
   - `async.NewSemaphore(n)` (`Acquire(ctx)`, `AcquireTimeout(ctx, d)`, `TryAcquire()`)
 
 **Sentinels**: `ErrInvalidTask`, `ErrInvalidLimit`, `ErrNilTask`, `ErrNilOwner`, `ErrNoTasks`, `ErrNilContext`, `ErrNilPipeline`, `ErrClosed`, `ErrNilReceiver`, `ErrNilOption`, `ErrWorkerExit`, `ErrQueueClosed`.
@@ -135,7 +141,7 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 
 ### `pool`
 
-- `p, err := pool.New(pool.Config[T]{New, Close, Reset, Validate, Max, Hooks})` (or `pool.Must`).
+- `p, err := pool.New(pool.Config[T]{New func(context.Context) (T, error), Close func(T) error, Max int, Hooks})` (or `pool.Must`) — `Config` has no `Reset`/`Validate` fields; a resource that comes back broken is replaced by `c.Discard()`.
 - `pool.Use[T, R](ctx, p, fn) (R, error)` / `p.Use[R](ctx, fn) (R, error)` / `p.With(ctx, fn) error`.
 - `c, err := p.Get(ctx)` (`//velocity:acquires`) → `c.Value()`, `c.Release()`, `c.Discard()`, `c.Move()`, `c.Close()`.
 - `p.Stats()` (`Stats.ReuseRate() float64`), `p.Close()`.
@@ -147,10 +153,10 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 
 - Zero value `var g dedupe.Group[K, V]` works; or `dedupe.New[K, V](opts...)` (`Must`, `NewSingleflight`).
 - Options: `WithBaseContext`, `WithHooks`, `WithResultDrop`, `WithResultClone`, `WithMutexBackend`, `WithSharded(n)`, `WithXsyncBackend()`.
-- `Do(ctx, key, fn) (V, error)`
-- `DoBatch(ctx, keys, fn) map[K]traits.Result[V]`
-- `DoBorrowed[I](ctx, key, owner, fn) (V, error)` / `DoBorrowedMut[I](...)`
-- `DoShared(ctx, key, fn) (*ownership.Shared[V], error)` (required when `WithResultDrop` is configured; calling `Do` returns `ErrOwnedResult`)
+- `Do(ctx, key K, fn func(context.Context) (V, error)) (V, error)`
+- `DoBatch(ctx, keys []K, fn func(context.Context, []K) (map[K]V, error)) map[K]traits.Result[V]`
+- `DoBorrowed[I](ctx, key K, input *ownership.Owner[I], fn func(context.Context, I) (V, error)) (V, error)` — `[I]` is the input owner's value type, borrowed read-only for the call; `DoBorrowedMut[I](ctx, key K, input *ownership.Owner[I], fn func(context.Context, *I) (V, error))` takes the write borrow.
+- `DoShared(ctx, key K, fn func(context.Context) (V, error)) (*ownership.Shared[V], error)` (required when `WithResultDrop` is configured; calling `Do` returns `ErrOwnedResult`)
 - `Forget(key) bool`, `Cancel(key) bool`.
 - **Sentinels**: `ErrMissingResult`, `ErrInvalidConfig`, `ErrNilContext`, `ErrNilFunction`, `ErrNilOwner`, `ErrNilOption`, `ErrDuplicateOption`, `ErrUnsupportedBackend`, `ErrOwnedResult`.
 
@@ -213,6 +219,9 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 ## 5. Canonical Multi-Package Recipes
 
 ### Pooled buffer → parallel `mem.RW.Chunks` → `Frozen[mem.RO]` (with `Scope` unwind)
+
+`fillChunk` is `func(context.Context, mem.RW) error` — each call writes one disjoint chunk view of `raw`. This shape passes `velocityvet`: the `scope.OwnCloser(checkout)` call is the visible hand-off, and the `WithDrop` closure discharges the checkout at final `Release`.
+
 ```go
 scope := ownership.NewScope()
 defer scope.Close()
@@ -232,12 +241,9 @@ if err != nil {
     return nil, err // scope.Close releases checkout
 }
 
-var chunks []mem.RW
-for c := range mem.NewRW(raw).Chunks(chunkSize) {
-    chunks = append(chunks, c)
-}
+chunks := slices.Collect(mem.NewRW(raw).Chunks(chunkSize))
 
-if err := runner.ForEach(ctx, jobs, fillChunk); err != nil {
+if err := runner.ForEach(ctx, chunks, fillChunk); err != nil {
     return nil, err // scope.Close releases checkout
 }
 
@@ -255,6 +261,9 @@ return frozen, nil // callers read via frozen.View; last Release returns buffer 
 ```
 
 ### Staged `ShardMap` span with demand prioritization
+
+`genTerrain` is `func(*Chunk) error`; `placeBuilding` is `func([]*Chunk) error` (cells in `footprint` order).
+
 ```go
 world, err := ownership.NewShardMap[ChunkPos, Chunk](
     ownership.WithShardFactory(newChunk),
@@ -262,14 +271,21 @@ world, err := ownership.NewShardMap[ChunkPos, Chunk](
         prioritize(p, need)
     }),
 )
+if err != nil {
+    return err
+}
 defer world.Close()
 
-_ = world.WithWriteAndMark(ctx, pos, StageTerrain, genTerrain)
-err = world.WithSpanWrite(ctx, footprint, placeBuilding,
+if err := world.WithWriteAndMark(ctx, pos, StageTerrain, genTerrain); err != nil {
+    return err
+}
+if err := world.WithSpanWrite(ctx, footprint, placeBuilding,
     ownership.WithNeed(StageTerrain),
     ownership.WithMark(StageBuildings),
     ownership.WithBackfill(3),
-)
+); err != nil {
+    return err
+}
 ```
 
 ---

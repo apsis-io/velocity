@@ -15,8 +15,8 @@ type Hooks struct {
 	// reported from the caller's. Those report duration zero, and waited only
 	// for the one task that was actually queued for a permit.
 	//
-	// A task submitted through Submit reports index -1 and an empty label: it
-	// is not a member of a collection, so there is no source index, and Submit
+	// A task spawned through Spawn reports index -1 and an empty label: it
+	// is not a member of a collection, so there is no source index, and Spawn
 	// takes no name to report. It reports both waited and duration honestly,
 	// which for a single task means waited is always zero — a limit bounds the
 	// tasks of one operation, and a one-task operation has none to wait for.

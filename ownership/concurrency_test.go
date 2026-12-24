@@ -2,6 +2,7 @@ package ownership_test
 
 import (
 	"errors"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -259,6 +260,31 @@ func TestCallbackPanicReleasesBorrow(t *testing.T) {
 
 	if err := borrow.Release(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A callback that calls runtime.Goexit — what testing.T.Fatal does — ends the
+// goroutine without returning, but runtime.Goexit still runs deferred calls,
+// so the scoped read borrow releases on the way out and the cell stays usable.
+// The goroutine dies owning nothing.
+func TestViewReleasesTheBorrowWhenTheCallbackExits(t *testing.T) {
+	owner := mustOwner(t, 1)
+
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		_, _ = owner.View(func(int) (int, error) {
+			runtime.Goexit()
+			return 0, nil
+		})
+	}()
+
+	<-done
+
+	if _, err := owner.View(func(v int) (int, error) { return v, nil }); err != nil {
+		t.Fatalf("the cell is wedged after a Goexit: %v", err)
 	}
 }
 

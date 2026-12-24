@@ -23,16 +23,16 @@ func ExampleRunner_Gather() {
 	// two 2
 }
 
-// Submit is the handle form of a fire-and-forget start: one task, written out
+// Spawn is the handle form of a fire-and-forget start: one task, written out
 // by hand, whose result is collected whenever the caller gets around to it —
 // including never, which is safe, because the Future resolves without its
 // holder. Three are started here and read in the reverse order they finished,
 // which is the thing a Gather cannot express: the answer arrives when it is
 // asked for, not when the slowest task in a batch happens to land.
-func ExampleRunner_Submit() {
+func ExampleRunner_Spawn() {
 	run, _ := async.New(async.Unlimited)
 
-	slow := run.Submit(context.Background(),
+	slow := run.Spawn(context.Background(),
 		func(ctx context.Context) (string, error) {
 			select {
 			case <-ctx.Done():
@@ -41,13 +41,13 @@ func ExampleRunner_Submit() {
 				return "slow", nil
 			}
 		})
-	fast := run.Submit(context.Background(),
+	fast := run.Spawn(context.Background(),
 		func(context.Context) (string, error) { return "fast", nil })
-	bad := run.Submit(context.Background(),
+	bad := run.Spawn(context.Background(),
 		func(context.Context) (string, error) { return "", errors.New("no route") })
 
 	// The handles are independent and order-free: read them in any order, or
-	// not at all — a Submit whose handle is dropped still runs to completion.
+	// not at all — a Spawn whose handle is dropped still runs to completion.
 	_, err := bad.Await(context.Background())
 	fmt.Println(err)
 

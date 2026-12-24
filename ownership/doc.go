@@ -10,6 +10,13 @@
 //
 // It does not provide Rust's compile-time ownership or deep immutability.
 // Reference-bearing values and values returned by projections can still expose
-// aliases. Callbacks, clone policies, and drop policies must return normally;
-// they must not panic or call runtime.Goexit.
+// aliases.
+//
+// The package does not recover panics or poison state. Scoped borrows (View,
+// Mutate, the Span* forms) release their borrow on unwind — a panic or a
+// runtime.Goexit inside a callback never wedges the cell — and skip WithMark
+// bits on abnormal exit; the panic itself propagates to the caller of the
+// synchronous forms, and a Mutate that panicked mid-write leaves *T as it
+// was at that point. The async forms recover panics into *traits.Panic and
+// report a Goexit as traits.ErrCallbackExit; dedupe does the same.
 package ownership

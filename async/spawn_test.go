@@ -13,11 +13,11 @@ import (
 	"github.com/apsis-io/velocity/traits"
 )
 
-// Submit is the Future-shaped submission: start now, ask later. The tests below
+// Spawn is the Future-shaped submission: start now, ask later. The tests below
 // are the shape rather than the plumbing, and three of them are about what a
 // caller can conclude from the handle rather than about what it carries.
 
-func TestSubmitResolvesWithTheFunctionsOutcome(t *testing.T) {
+func TestSpawnResolvesWithTheFunctionsOutcome(t *testing.T) {
 	run, err := async.New(async.Limited(2))
 	if err != nil {
 		t.Fatal(err)
@@ -25,11 +25,11 @@ func TestSubmitResolvesWithTheFunctionsOutcome(t *testing.T) {
 
 	ctx := context.Background()
 
-	// The work has not run yet: Submit returns before the function is entered.
+	// The work has not run yet: Spawn returns before the function is entered.
 	entered := make(chan struct{})
 	release := make(chan struct{})
 
-	f := run.Submit(ctx, func(context.Context) (int, error) {
+	f := run.Spawn(ctx, func(context.Context) (int, error) {
 		close(entered)
 		<-release
 
@@ -39,7 +39,7 @@ func TestSubmitResolvesWithTheFunctionsOutcome(t *testing.T) {
 	select {
 	case <-entered:
 	case <-time.After(2 * time.Second):
-		t.Fatal("the submitted function never ran")
+		t.Fatal("the spawned function never ran")
 	}
 
 	// Unresolved while it runs, and Try says so without blocking.
@@ -55,11 +55,11 @@ func TestSubmitResolvesWithTheFunctionsOutcome(t *testing.T) {
 	}
 }
 
-func TestSubmitReportsTheFunctionsFailure(t *testing.T) {
+func TestSpawnReportsTheFunctionsFailure(t *testing.T) {
 	run := runner(t, async.Limited(2))
 	boom := errors.New("boom")
 
-	f := run.Submit(context.Background(), func(context.Context) (string, error) {
+	f := run.Spawn(context.Background(), func(context.Context) (string, error) {
 		return "", boom
 	})
 
@@ -75,12 +75,12 @@ func TestSubmitReportsTheFunctionsFailure(t *testing.T) {
 
 // A Future is droppable: nothing is abandoned, so nothing needs cleaning up by
 // whoever let go. The work still runs and still resolves.
-func TestSubmitCompletesAHandleNobodyAwaits(t *testing.T) {
+func TestSpawnCompletesAHandleNobodyAwaits(t *testing.T) {
 	run := runner(t, async.Limited(2))
 
 	completed := make(chan struct{})
 
-	f := run.Submit(context.Background(), func(context.Context) (int, error) {
+	f := run.Spawn(context.Background(), func(context.Context) (int, error) {
 		defer close(completed)
 
 		return 7, nil
@@ -116,15 +116,15 @@ func TestSubmitCompletesAHandleNobodyAwaits(t *testing.T) {
 	}
 }
 
-// **A Future always resolves.** These two are the reason Submit recovers what
+// **A Future always resolves.** These two are the reason Spawn recovers what
 // Gather lets escape: a handle that never resolves reports every awaiter's
 // timeout as the work's failure, which is the one thing Await promises not to
-// do. A panic that reached the process instead would be worse, and a Submit
+// do. A panic that reached the process instead would be worse, and a Spawn
 // task panics somewhere its submitter has already left.
-func TestSubmitReportsAPanicAsAFailedTask(t *testing.T) {
+func TestSpawnReportsAPanicAsAFailedTask(t *testing.T) {
 	run := runner(t, async.Limited(2))
 
-	f := run.Submit(context.Background(), func(context.Context) (int, error) {
+	f := run.Spawn(context.Background(), func(context.Context) (int, error) {
 		panic("boom")
 	})
 
@@ -150,10 +150,10 @@ func TestSubmitReportsAPanicAsAFailedTask(t *testing.T) {
 // deferred function above still runs, so the handle resolves — with the fact
 // that nothing came back, rather than with the success the zero value would
 // otherwise report.
-func TestSubmitReportsAExitWithoutReturning(t *testing.T) {
+func TestSpawnReportsAExitWithoutReturning(t *testing.T) {
 	run := runner(t, async.Limited(2))
 
-	f := run.Submit(context.Background(), func(context.Context) (int, error) {
+	f := run.Spawn(context.Background(), func(context.Context) (int, error) {
 		runtime.Goexit()
 
 		return 0, nil
@@ -173,7 +173,7 @@ func TestSubmitReportsAExitWithoutReturning(t *testing.T) {
 // function that was never a function is not a task, so there is nothing to
 // report. The handle still comes back, already resolved, because a Future a
 // caller cannot hold is not a Future.
-func TestSubmitRefusesMalformedSubmissions(t *testing.T) {
+func TestSpawnRefusesMalformedSubmissions(t *testing.T) {
 	for _, tt := range []struct {
 		name string
 		run  *async.Runner
@@ -201,7 +201,7 @@ func TestSubmitRefusesMalformedSubmissions(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			f := tt.run.Submit(tt.ctx, tt.fn)
+			f := tt.run.Spawn(tt.ctx, tt.fn)
 
 			res, err := f.Await(context.Background())
 			if !errors.Is(err, tt.want) {
@@ -218,14 +218,14 @@ func TestSubmitRefusesMalformedSubmissions(t *testing.T) {
 // A submission's context is the work's, not the wait's: cancelling it is how a
 // caller stops work it has already started, and the handle reports the cause
 // while the function — if it is cooperative — stops.
-func TestSubmitPassesTheCallersContextToTheFunction(t *testing.T) {
+func TestSpawnPassesTheCallersContextToTheFunction(t *testing.T) {
 	run := runner(t, async.Limited(2))
 
 	ctx, cancel := context.WithCancel(context.Background())
 
 	var seen error
 
-	f := run.Submit(ctx, func(ctx context.Context) (int, error) {
+	f := run.Spawn(ctx, func(ctx context.Context) (int, error) {
 		<-ctx.Done()
 		seen = context.Cause(ctx)
 
@@ -253,7 +253,7 @@ func TestAwaitTimeoutLeavesTheWorkRunning(t *testing.T) {
 		finished = make(chan struct{})
 	)
 
-	f := run.Submit(context.Background(), func(context.Context) (int, error) {
+	f := run.Spawn(context.Background(), func(context.Context) (int, error) {
 		<-release
 		close(finished)
 
@@ -301,10 +301,10 @@ func TestAwaitTimeoutLeavesTheWorkRunning(t *testing.T) {
 
 // The limit is per operation, so a one-task operation is not bounded by it —
 // which is a property of the Runner and is documented as such. What matters
-// here is that a Limit of one does not serialise two Submits against each
+// here is that a Limit of one does not serialise two Spawns against each
 // other, because a caller reading "a Limit bounds goroutines" everywhere else
 // in the package would expect it to.
-func TestSubmitIsNotBoundedByTheLimit(t *testing.T) {
+func TestSpawnIsNotBoundedByTheLimit(t *testing.T) {
 	run := runner(t, async.Limited(1))
 
 	var (
@@ -325,8 +325,8 @@ func TestSubmitIsNotBoundedByTheLimit(t *testing.T) {
 		}
 	}
 
-	first := run.Submit(context.Background(), blocking(1))
-	second := run.Submit(context.Background(), blocking(2))
+	first := run.Spawn(context.Background(), blocking(1))
+	second := run.Spawn(context.Background(), blocking(2))
 
 	// Both inside their functions at once, which a limit of one would prevent.
 	// Releasing on the failure path keeps a regression a failure rather than a
@@ -335,7 +335,7 @@ func TestSubmitIsNotBoundedByTheLimit(t *testing.T) {
 	case <-bothEntered:
 	case <-time.After(2 * time.Second):
 		close(both)
-		t.Fatal("a Limit of 1 serialised two Submits; a limit is per operation")
+		t.Fatal("a Limit of 1 serialised two Spawns; a limit is per operation")
 	}
 
 	close(both)
@@ -347,10 +347,10 @@ func TestSubmitIsNotBoundedByTheLimit(t *testing.T) {
 	}
 }
 
-// The hook fires once per Submit, including for a task that ended badly, and
+// The hook fires once per Spawn, including for a task that ended badly, and
 // before the handle resolves so that awaiting a Future and then reading what
 // the hook recorded is not a race.
-func TestSubmitReportsEachTaskToTheHooks(t *testing.T) {
+func TestSpawnReportsEachTaskToTheHooks(t *testing.T) {
 	for _, tt := range []struct {
 		name string
 		fn   func(context.Context) (int, error)
@@ -386,7 +386,7 @@ func TestSubmitReportsEachTaskToTheHooks(t *testing.T) {
 				seen = append(seen, index)
 				mu.Unlock()
 
-				// A submitted task has no collection to be an index of and no
+				// A spawned task has no collection to be an index of and no
 				// name, and -1 is how this package says both.
 				if index != -1 || label != "" {
 					t.Errorf("the hook saw (%d, %q), want (-1, \"\")", index, label)
@@ -398,7 +398,7 @@ func TestSubmitReportsEachTaskToTheHooks(t *testing.T) {
 			// Awaiting is what makes the count deterministic: the hook fires
 			// before the handle resolves, so a resolved Future means the task has
 			// been reported. Counting after a sleep would be testing the race.
-			_, _ = run.Submit(context.Background(), tt.fn).Await(context.Background())
+			_, _ = run.Spawn(context.Background(), tt.fn).Await(context.Background())
 
 			mu.Lock()
 			defer mu.Unlock()
@@ -416,7 +416,7 @@ func TestSubmitReportsEachTaskToTheHooks(t *testing.T) {
 
 // A submission refused before it started is still a task the contract covers —
 // except a malformed one, which never was a task at all.
-func TestSubmitReportsNothingForAMalformedSubmission(t *testing.T) {
+func TestSpawnReportsNothingForAMalformedSubmission(t *testing.T) {
 	var (
 		mu      sync.Mutex
 		reports int
@@ -433,7 +433,7 @@ func TestSubmitReportsNothingForAMalformedSubmission(t *testing.T) {
 	// The type argument is explicit because a nil function gives the compiler
 	// nothing to infer T from, which is the malformed case caught at compile
 	// time rather than at the call.
-	if _, err := run.Submit[int](context.Background(), nil).Await(context.Background()); !errors.Is(err, async.ErrNilTask) {
+	if _, err := run.Spawn[int](context.Background(), nil).Await(context.Background()); !errors.Is(err, async.ErrNilTask) {
 		t.Fatalf("Await = %v, want ErrNilTask", err)
 	}
 

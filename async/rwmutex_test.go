@@ -406,3 +406,50 @@ func TestRWMutexCancelledWriterWakesQueuedReadersWhileReaderHoldsLock(t *testing
 		t.Fatal("Reader 2 stayed blocked after the only waiting writer cancelled")
 	}
 }
+
+// The zero RWMutex is a working unlocked RWMutex, so an embed by value is a
+// documented shape. async.Mutex being zero-value valid invites `var rw
+// async.RWMutex` by analogy; this pins that the analogy holds through a full
+// read-write cycle rather than only for a fresh constructor-built lock.
+func TestRWMutexZeroValueIsUsable(t *testing.T) {
+	var mu async.RWMutex
+
+	ctx := context.Background()
+
+	first, err := mu.RLock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	second, ok := mu.TryRLock()
+	if !ok {
+		t.Fatal("TryRLock failed on the unlocked zero value")
+	}
+
+	if held, ok := mu.TryLock(); ok {
+		held.Release()
+		t.Fatal("TryLock succeeded while read locks were held")
+	}
+
+	first.Release()
+	second.Release()
+
+	write, err := mu.Lock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if read, ok := mu.TryRLock(); ok {
+		read.Release()
+		t.Fatal("TryRLock succeeded while the zero value's write lock was held")
+	}
+
+	write.Release()
+
+	after, err := mu.RLock(ctx)
+	if err != nil {
+		t.Fatalf("the zero value is wedged after one write cycle: %v", err)
+	}
+
+	after.Release()
+}

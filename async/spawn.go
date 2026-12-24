@@ -8,9 +8,9 @@ import (
 	"github.com/apsis-io/velocity/traits"
 )
 
-// Submit starts fn as one task and returns a handle on its outcome.
+// Spawn starts fn as one task and returns a handle on its outcome.
 //
-//	f := run.Submit(ctx, fetch)
+//	f := run.Spawn(ctx, fetch)
 //	// ... elsewhere, whenever:
 //	result, err := f.Await(ctx)
 //
@@ -18,24 +18,24 @@ import (
 // that reports whether it was accepted, and a hook that hears about the ones
 // that were not. The difference is what comes back — a handle on the work
 // rather than a bool about the submission — and the difference that follows
-// from it is that Submit is asynchronous by contract. The caller has usually
+// from it is that Spawn is asynchronous by contract. The caller has usually
 // walked away by the time anything goes wrong.
 //
 // **Dropping the handle is safe.** The work runs and resolves it for anyone
 // still watching, so a Future needs no cleanup, and giving up on Await says
 // something about the caller's patience rather than about the work.
 //
-// **Submit is bounded at one, by being one task.** That is the same bound
+// **Spawn is bounded at one, by being one task.** That is the same bound
 // Gather's per-call permits give it, arrived at structurally rather than by
 // counting: a Limit states how many of a single operation's tasks may run at
-// once, and this operation has one. A Limit therefore applies to Submit the
+// once, and this operation has one. A Limit therefore applies to Spawn the
 // way it applies to Gather — it simply has nothing to do here. It does **not**
-// bound the number of Submits a caller may make, because two concurrent calls
+// bound the number of Spawns a caller may make, because two concurrent calls
 // each get the full limit rather than sharing one, and that is the Runner's
 // property rather than this function's: Gather and race each build their own
 // permits for the same reason.
 //
-// The consequence is one goroutine per call, so Submit is for a handful of
+// The consequence is one goroutine per call, so Spawn is for a handful of
 // tasks written out by hand — start these three things now, ask later — which
 // is the shape GoContext exists for inside an ErrGroup. A collection wants Map
 // or Gather, which dispatch from a fixed pool. Giving the Runner a shared pool
@@ -45,29 +45,29 @@ import (
 //
 // **A Future always resolves, so a panic does not escape.** fn panicking
 // becomes a *traits.Panic, and fn ending through runtime.Goexit becomes
-// traits.ErrCallbackExit. This is where Submit differs from Gather, which lets
+// traits.ErrCallbackExit. This is where Spawn differs from Gather, which lets
 // a panicking task take the process with it, and the difference is the
 // asynchrony rather than a preference: a Gather task panics at the call site,
-// where the submitter and the stack are both present, while a Submit task
-// panics later, in a goroutine the submitter has already left. Neither is a
+// where the caller and the stack are both present, while a Spawn task
+// panics later, in a goroutine the caller has already left. Neither is a
 // good time to take a process down, and the later one is worse. A handle that
 // never resolves would be worse than either — every awaiter's timeout would be
 // reported as the work's failure, which is the one thing Await promises not to
 // do.
 //
-// The hooks see a submitted task with index -1 and an empty label, as Map
+// The hooks see a spawned task with index -1 and an empty label, as Map
 // reports an unlabeled item with one, because there is no collection for an
-// index to come from and Submit takes no name to report.
+// index to come from and Spawn takes no name to report.
 //
-// **Every Submit that passes validation reports exactly once, and one that
+// **Every Spawn that passes validation reports exactly once, and one that
 // does not pass reports nothing at all** — a nil function was never a task,
 // which is the rule Gather's validator and ErrGroup's nil check already
 // follow. Note what is *not* here, because it is easy to assume from the
 // others: unlike Gather and GoContext, there is no path in this function where
 // a valid submission is handed over and then refused, since a one-task
-// operation has no permit to wait for. A handle from Submit always has
+// operation has no permit to wait for. A handle from Spawn always has
 // something behind it.
-func (r *Runner) Submit[T any](ctx context.Context, fn func(context.Context) (T, error)) *traits.Future[T] {
+func (r *Runner) Spawn[T any](ctx context.Context, fn func(context.Context) (T, error)) *traits.Future[T] {
 	var zero T
 
 	f := traits.NewFuture[T]()
@@ -83,7 +83,7 @@ func (r *Runner) Submit[T any](ctx context.Context, fn func(context.Context) (T,
 		return f
 	case ctx == nil:
 		// A goroutine panicking on a nil ctx.Done() would take the process with
-		// it, in a goroutine whose submitter cannot see the stack.
+		// it, in a goroutine whose caller cannot see the stack.
 		f.Complete(zero, &TaskError{Index: -1, Cause: ErrNilContext})
 
 		return f
