@@ -23,6 +23,7 @@ import (
 	"golang.org/x/tools/go/analysis/unitchecker"
 
 	"github.com/apsis-io/velocity/analysis/lostrelease"
+	"github.com/apsis-io/velocity/analysis/spanend"
 )
 
 func main() {
@@ -38,7 +39,7 @@ func main() {
 		fmt.Fprint(os.Stderr, velocityvetHint)
 	}
 
-	unitchecker.Main(lostrelease.Analyzer)
+	unitchecker.Main(lostrelease.Analyzer, spanend.Analyzer)
 }
 
 // drivenByGoVet reports whether the arguments look like the vet protocol rather

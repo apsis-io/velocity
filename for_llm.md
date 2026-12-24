@@ -25,7 +25,7 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 ## 2. Hard Invariants (Do Not Violate)
 
 1. **Never pass `nil` `context.Context`** — APIs reject it with `ErrNilContext`.
-2. **Release every `//velocity:acquires` handle on every path** — `velocityvet` (`lostrelease`) statically fails on leaked `*ReadBorrow`, `*WriteBorrow`, `*Lease`, `*SpanLease`, `*OwnSpan*`, `*pool.Checkout`, `*async.Permit`.
+2. **Release every `//velocity:acquires` handle on every path** — `velocityvet` (`lostrelease`) statically fails on leaked `*ReadBorrow`, `*WriteBorrow`, `*Lease`, `*SpanLease`, `*OwnSpan*`, `*pool.Checkout`, `*async.Permit`. `velocityvet` (`spanend`) also statically fails on an `xray` span started with `Tracer.Start` that some return path never ends — drop the span entirely (`_, _`) to fire-and-forget, or reach `End()` (or hand the span to something else) on every path; `SetError`/`AddAttrs`/`Context` don't count as ending it.
 3. **Never treat `ownership` borrows as locks**:
    - `Owner.View` / `Mutate` / `Borrow` / `BorrowMut` **never wait**; conflicting access returns `ErrConflict` immediately. (The same method names on `Shards`/`ShardMap` take `ctx` and wait — see §4.)
    - If callers must wait: use `async.Mutex` / `async.RWMutex` / `nexty.Mutex`, or `Owner.MutateAsync` / `ViewAsync` / `Span*` for queued borrows.
@@ -183,7 +183,7 @@ Concurrent string-keyed table of **plain values** over `xsync.Map` (see Invarian
 Zero-dependency observability: W3C trace-context spans and Prometheus-style metrics. No globals; a disabled `Tracer` is a nil `*Span` no-op.
 
 - `t := xray.NewTracer(opts ...TracerOption)` — `WithSink(Sink)`, `WithEnabled(bool)`, `WithObserver(fn(name string, d time.Duration, err error))`.
-- `ctx, sp := t.Start(ctx, name, attrs ...Attr) (context.Context, *Span)` — inherits parent `TraceID`/`Flags` from ctx (an unsampled upstream stays unsampled; fresh roots default sampled); **nil ctx panics in every mode**. `*Span` is nil-safe: `Context()`, `SetError(err)`, `AddAttrs(attrs ...Attr)`, `End()` (idempotent; mutation ignored after it).
+- `ctx, sp := t.Start(ctx, name, attrs ...Attr) (context.Context, *Span)` — inherits parent `TraceID`/`Flags` from ctx (an unsampled upstream stays unsampled; fresh roots default sampled); **nil ctx panics in every mode**. `*Span` is nil-safe: `Context()`, `SetError(err)`, `AddAttrs(attrs ...Attr)`, `End()` (idempotent; mutation ignored after it). Analyzer-checked: `velocityvet` (`spanend`) fails any return path that never reaches `End()` — `defer sp.End()` directly after `Start` is the safe shape, and `_, _ = t.Start(...)` is the accepted fire-and-forget.
 - `Attr` constructors: `xray.String`, `Int`, `Int64`, `Bool`, `Duration`.
 - Propagation: `SpanContext{TraceID, SpanID, Flags}` (`IsValid`, `IsSampled`, `TraceParent() string` — `""` when invalid), `ParseTraceParent(string) (SpanContext, bool)` (strict lowercase W3C hex), `InjectTraceParent(http.Header, sc)`, `ExtractTraceParent(h)`, `ContextWithSpanContext`, `SpanFromContext`.
 - IDs: `xray.NewTraceID() TraceID`, `NewSpanID() SpanID` — alloc-free; `TraceID`/`SpanID` marshal to JSON as W3C hex strings (`MarshalText`/`UnmarshalText`); `SpanRecord.ParentSpanID` is `omitzero`, so root spans omit it.

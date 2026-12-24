@@ -42,8 +42,6 @@ package lostrelease
 import (
 	"fmt"
 	"go/ast"
-	"go/constant"
-	"go/token"
 	"go/types"
 	"strings"
 
@@ -53,6 +51,8 @@ import (
 	"golang.org/x/tools/go/ast/inspector"
 	"golang.org/x/tools/go/cfg"
 	"golang.org/x/tools/go/types/typeutil"
+
+	"github.com/apsis-io/velocity/analysis/internal/handleflow"
 )
 
 var Analyzer = &analysis.Analyzer{
@@ -231,14 +231,6 @@ func imports(pkg *types.Package, path string) bool {
 	return false
 }
 
-// acquisition is one statement that binds a handle variable, and the error
-// variable bound beside it if there is one.
-type acquisition struct {
-	stmt   ast.Node
-	errVar *types.Var
-	what   string
-}
-
 func runFunc(pass *analysis.Pass, node ast.Node) {
 	var funcScope *types.Scope
 
@@ -249,7 +241,7 @@ func runFunc(pass *analysis.Pass, node ast.Node) {
 		funcScope = pass.TypesInfo.Scopes[v.Type]
 	}
 
-	handles := make(map[*types.Var]acquisition)
+	handles := make(map[*types.Var]handleflow.Acquisition)
 
 	ast.PreorderStack(node, nil, func(n ast.Node, stack []ast.Node) bool {
 		if _, ok := n.(*ast.FuncLit); ok && len(stack) > 0 {
@@ -297,14 +289,14 @@ func runFunc(pass *analysis.Pass, node ast.Node) {
 			return true
 		}
 
-		v := varOf(pass.TypesInfo, id)
+		v := handleflow.VarOf(pass.TypesInfo, id)
 		if v == nil || !funcScope.Contains(v.Pos()) {
 			return true // defined outside this function: assume other uses
 		}
 
-		acq := acquisition{stmt: stmt, what: what}
+		acq := handleflow.Acquisition{Stmt: stmt, What: what}
 		if len(names) > 1 && names[1] != nil {
-			acq.errVar = varOf(pass.TypesInfo, names[1])
+			acq.ErrVar = handleflow.VarOf(pass.TypesInfo, names[1])
 		}
 
 		handles[v] = acq
@@ -337,13 +329,13 @@ func runFunc(pass *analysis.Pass, node ast.Node) {
 	}
 
 	for v, acq := range handles {
-		ret := lostPath(pass, g, v, acq, sig)
+		ret := handleflow.Find(pass, g, v, acq, sig, nonReleasing)
 		if ret == nil {
 			continue
 		}
 
-		line := pass.Fset.Position(acq.stmt.Pos()).Line
-		pass.ReportRangef(acq.stmt, "%s returned by %s is not released on all paths", v.Name(), acq.what)
+		line := pass.Fset.Position(acq.Stmt.Pos()).Line
+		pass.ReportRangef(acq.Stmt, "%s returned by %s is not released on all paths", v.Name(), acq.What)
 
 		pos, end := ret.Pos(), ret.End()
 		if pass.Fset.File(pos) != pass.Fset.File(end) {
@@ -370,14 +362,14 @@ func probesError(info *types.Info, stack []ast.Node, names []*ast.Ident) bool {
 		return false
 	}
 
-	errVar := varOf(info, names[1])
+	errVar := handleflow.VarOf(info, names[1])
 
 	ifStmt, ok := stack[len(stack)-2].(*ast.IfStmt)
 	if !ok || errVar == nil || ifStmt.Init != stack[len(stack)-1] {
 		return false
 	}
 
-	if isBool(errVar) {
+	if handleflow.IsBool(errVar) {
 		// `if _, ok := mu.TryLock(); ok` holds the lock on its true branch
 		// with no way to release it: a leak, not a probe.
 		return false
@@ -403,28 +395,6 @@ var nonReleasing = map[string]bool{
 	"Project": true, "Update": true, "WithRead": true, "WithWrite": true, // borrows
 	"Value": true, "Held": true, // leases and checkouts
 	"State": true,
-}
-
-func isBlankAssign(n *ast.AssignStmt) bool {
-	for _, lhs := range n.Lhs {
-		if id, ok := lhs.(*ast.Ident); !ok || id.Name != "_" {
-			return false
-		}
-	}
-
-	return true
-}
-
-func varOf(info *types.Info, id *ast.Ident) *types.Var {
-	if v, ok := info.Defs[id].(*types.Var); ok {
-		return v
-	}
-
-	if v, ok := info.Uses[id].(*types.Var); ok {
-		return v
-	}
-
-	return nil
 }
 
 // acquirerName reports the qualified name of the acquiring function or
@@ -480,294 +450,4 @@ func qualifiedName(fn *types.Func) string {
 	}
 
 	return name + fn.Name()
-}
-
-// lostPath finds a path through the CFG from the acquisition to a return
-// along which v is never mentioned, ignoring the branch taken when the
-// acquisition's own error is non-nil. It returns the return statement it
-// reached, or nil.
-func lostPath(pass *analysis.Pass, g *cfg.CFG, v *types.Var, acq acquisition, sig *types.Signature) *ast.ReturnStmt {
-	namedResult := false
-
-	for r := range sig.Results().Variables() {
-		if r == v {
-			namedResult = true
-		}
-	}
-
-	uses := func(nodes []ast.Node) bool {
-		found := false
-		// Idents that mention v without discharging it: the receiver of a
-		// non-releasing method, or the right side of a blank assignment.
-		ignored := map[*ast.Ident]bool{}
-
-		for _, node := range nodes {
-			ast.Inspect(node, func(n ast.Node) bool {
-				switch n := n.(type) {
-				case *ast.CallExpr:
-					if sel, ok := n.Fun.(*ast.SelectorExpr); ok && nonReleasing[sel.Sel.Name] {
-						if id, ok := ast.Unparen(sel.X).(*ast.Ident); ok && pass.TypesInfo.Uses[id] == v {
-							ignored[id] = true
-						}
-					}
-				case *ast.AssignStmt:
-					if isBlankAssign(n) {
-						for _, rhs := range n.Rhs {
-							if id, ok := ast.Unparen(rhs).(*ast.Ident); ok && pass.TypesInfo.Uses[id] == v {
-								ignored[id] = true
-							}
-						}
-					}
-				case *ast.Ident:
-					if pass.TypesInfo.Uses[n] == v && !ignored[n] {
-						found = true
-					}
-				case *ast.ReturnStmt:
-					if n.Results == nil && namedResult {
-						found = true
-					}
-				}
-
-				return !found
-			})
-		}
-
-		return found
-	}
-
-	var (
-		defblock *cfg.Block
-		rest     []ast.Node
-	)
-
-outer:
-	for _, b := range g.Blocks {
-		for i, n := range b.Nodes {
-			if n == acq.stmt {
-				defblock = b
-				rest = b.Nodes[i+1:]
-
-				break outer
-			}
-		}
-	}
-
-	if defblock == nil {
-		return nil
-	}
-
-	if uses(rest) {
-		return nil
-	}
-
-	if ret := defblock.Return(); ret != nil {
-		return ret
-	}
-
-	seen := map[*cfg.Block]bool{defblock: true}
-	memo := map[*cfg.Block]bool{}
-
-	var search func(b *cfg.Block) *ast.ReturnStmt
-
-	search = func(b *cfg.Block) *ast.ReturnStmt {
-		for _, succ := range successors(pass, b, acq.errVar) {
-			if succ == nil || seen[succ] {
-				continue
-			}
-
-			seen[succ] = true
-
-			used, ok := memo[succ]
-			if !ok {
-				used = uses(succ.Nodes)
-				memo[succ] = used
-			}
-
-			if used {
-				continue
-			}
-
-			if ret := succ.Return(); ret != nil {
-				return ret
-			}
-
-			if ret := search(succ); ret != nil {
-				return ret
-			}
-		}
-
-		return nil
-	}
-
-	return search(defblock)
-}
-
-// successors returns b's successors minus the edges a path cannot take:
-// the failure branch of a test on errVar, where the acquisition returned no
-// handle and there is nothing to release; and the zero-iteration exit of a
-// loop that provably runs at least once, so a release inside such a loop
-// counts on every path through it.
-func successors(pass *analysis.Pass, b *cfg.Block, errVar *types.Var) []*cfg.Block {
-	if len(b.Succs) != 2 {
-		return b.Succs
-	}
-
-	switch b.Kind {
-	case cfg.KindForLoop, cfg.KindRangeLoop:
-		// Succs[0] enters the body, Succs[1] leaves the loop.
-		if runsAtLeastOnce(pass.TypesInfo, b.Stmt) {
-			return []*cfg.Block{b.Succs[0], nil}
-		}
-
-		return b.Succs
-	}
-
-	if errVar == nil || len(b.Nodes) == 0 {
-		return b.Succs
-	}
-
-	cond, ok := b.Nodes[len(b.Nodes)-1].(ast.Expr)
-	if !ok {
-		return b.Succs
-	}
-
-	switch failsWhen(pass.TypesInfo, cond, errVar) {
-	case token.NEQ: // err != nil: true branch is the failure
-		return []*cfg.Block{nil, b.Succs[1]}
-	case token.EQL: // err == nil: false branch is the failure
-		return []*cfg.Block{b.Succs[0], nil}
-	}
-
-	return b.Succs
-}
-
-// runsAtLeastOnce reports whether a loop statement's body is certain to
-// execute: `for {}`, `for i := c1; i < c2; ...` with constants c1 < c2, a
-// range over a positive integer constant, a non-empty composite literal, a
-// string constant, or an array type of positive length.
-func runsAtLeastOnce(info *types.Info, stmt ast.Stmt) bool {
-	switch loop := stmt.(type) {
-	case *ast.ForStmt:
-		if loop.Cond == nil {
-			return true
-		}
-
-		return firstIterationHolds(info, loop.Init, loop.Cond)
-	case *ast.RangeStmt:
-		x := ast.Unparen(loop.X)
-		if tv, ok := info.Types[x]; ok && tv.Value != nil {
-			switch tv.Value.Kind() {
-			case constant.Int:
-				n, exact := constant.Int64Val(tv.Value)
-				return exact && n > 0
-			case constant.String:
-				return len(constant.StringVal(tv.Value)) > 0
-			}
-		}
-
-		if lit, ok := x.(*ast.CompositeLit); ok {
-			return len(lit.Elts) > 0
-		}
-
-		if tv, ok := info.Types[x]; ok {
-			if arr, ok := types.Unalias(tv.Type).Underlying().(*types.Array); ok {
-				return arr.Len() > 0
-			}
-		}
-	}
-
-	return false
-}
-
-// firstIterationHolds evaluates `i op c` for the pattern `i := c0; i op c`
-// where c0 and c are integer constants and i is the loop's own variable.
-func firstIterationHolds(info *types.Info, init ast.Stmt, cond ast.Expr) bool {
-	assign, ok := init.(*ast.AssignStmt)
-	if !ok || assign.Tok != token.DEFINE || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
-		return false
-	}
-
-	loopVar, ok := assign.Lhs[0].(*ast.Ident)
-	if !ok {
-		return false
-	}
-
-	start := constInt(info, assign.Rhs[0])
-
-	bin, ok := ast.Unparen(cond).(*ast.BinaryExpr)
-	if !ok {
-		return false
-	}
-
-	id, ok := ast.Unparen(bin.X).(*ast.Ident)
-	if !ok || info.Uses[id] != info.Defs[loopVar] || start == nil {
-		return false
-	}
-
-	bound := constInt(info, bin.Y)
-	if bound == nil {
-		return false
-	}
-
-	return constant.Compare(start, bin.Op, bound)
-}
-
-func isBool(v *types.Var) bool {
-	basic, ok := types.Unalias(v.Type()).Underlying().(*types.Basic)
-	return ok && basic.Kind() == types.Bool
-}
-
-func constInt(info *types.Info, e ast.Expr) constant.Value {
-	tv, ok := info.Types[ast.Unparen(e)]
-	if !ok || tv.Value == nil || tv.Value.Kind() != constant.Int {
-		return nil
-	}
-
-	return tv.Value
-}
-
-// failsWhen reports token.NEQ if the true branch of cond is the failure
-// (`err != nil`, `!ok`), token.EQL if the false branch is (`err == nil`,
-// `ok`), and token.ILLEGAL if cond does not test the second result.
-func failsWhen(info *types.Info, cond ast.Expr, errVar *types.Var) token.Token {
-	cond = ast.Unparen(cond)
-	if isBool(errVar) {
-		if id, ok := cond.(*ast.Ident); ok && info.Uses[id] == errVar {
-			return token.EQL // `if ok`: false branch fails
-		}
-
-		if not, ok := cond.(*ast.UnaryExpr); ok && not.Op == token.NOT {
-			if id, ok := ast.Unparen(not.X).(*ast.Ident); ok && info.Uses[id] == errVar {
-				return token.NEQ // `if !ok`: true branch fails
-			}
-		}
-
-		return token.ILLEGAL
-	}
-
-	bin, ok := cond.(*ast.BinaryExpr)
-	if !ok || (bin.Op != token.NEQ && bin.Op != token.EQL) {
-		return token.ILLEGAL
-	}
-
-	isErr := func(e ast.Expr) bool {
-		id, ok := ast.Unparen(e).(*ast.Ident)
-		return ok && info.Uses[id] == errVar
-	}
-
-	isNil := func(e ast.Expr) bool {
-		id, ok := ast.Unparen(e).(*ast.Ident)
-		if !ok {
-			return false
-		}
-
-		_, ok = info.Uses[id].(*types.Nil)
-
-		return ok
-	}
-	if (isErr(bin.X) && isNil(bin.Y)) || (isNil(bin.X) && isErr(bin.Y)) {
-		return bin.Op
-	}
-
-	return token.ILLEGAL
 }
