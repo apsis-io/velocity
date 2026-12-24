@@ -111,6 +111,28 @@ func (s *Shards[T]) WithRead(ctx context.Context, idx int, fn func(T) error) err
 	return err
 }
 
+// Ready returns the monotonic stage bitmask currently marked ready on shard
+// idx.
+func (s *Shards[T]) Ready(idx int) (uint64, error) {
+	o, err := s.Cell(idx)
+	if err != nil {
+		return 0, err
+	}
+
+	return o.Ready(), nil
+}
+
+// MarkReady ORs bits into shard idx's readiness mask, immediately waking any
+// staged spans whose prerequisites on that cell are now satisfied.
+func (s *Shards[T]) MarkReady(idx int, bits uint64) error {
+	o, err := s.Cell(idx)
+	if err != nil {
+		return err
+	}
+
+	return o.MarkReady(bits)
+}
+
 // Mutate runs fn with exclusive mutable access to shard idx, waiting under ctx
 // if the shard is busy or fenced by a pending span.
 func (s *Shards[T]) Mutate[R any](ctx context.Context, idx int, fn func(*T) (R, error)) (R, error) {

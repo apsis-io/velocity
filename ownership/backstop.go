@@ -35,17 +35,36 @@ type backstop[T any] struct {
 	value    T
 	drop     traits.Drop[T]
 	disarmed bool
+
+	// onRelease is the span hook an OwnSpan owner carries: the closure calls
+	// the lease behind it, which is what frees every cell the span holds.
+	// Like value and drop it references no cell, so the cleanup's
+	// reachability argument holds. The explicit Release path clears
+	// c.sp.onRelease and disarms the net in one critical section, so the two
+	// can never both run.
+	onRelease func(commit bool) error
 }
 
 func (b *backstop[T]) run() {
-	if b.disarmed || b.drop == nil {
+	if b.disarmed {
 		return
 	}
 
 	// The error has nowhere to go: whatever could have read it is
 	// unreachable. A dropped Drop's failure is exactly the kind of thing the
 	// debug build's log is for, which is all this leaves behind.
-	_ = b.drop(b.value)
+	var dropErr error
+	if b.drop != nil {
+		dropErr = b.drop(b.value)
+	}
+
+	// The span's cells stay borrowed until the lease lets go, so a forgotten
+	// Release runs the same hook an explicit one would have — without it the
+	// net would close the value and leave every cell in the span locked
+	// forever.
+	if b.onRelease != nil {
+		_ = b.onRelease(dropErr == nil)
+	}
 
 	logNetDrop()
 }
@@ -54,13 +73,18 @@ func (b *backstop[T]) run() {
 // net — there is nothing for one to run — and arming is what every
 // drop-bearing construction calls instead of repeating that decision.
 //
-// Call it once, at construction, with no cell lock held.
+// Call it once, at construction, after c.sp is set where one exists (OwnSpan
+// does), with no cell lock held.
 func armNet[T any](c *cell[T]) {
 	if c.drop == nil {
 		return
 	}
 
 	b := &backstop[T]{value: c.value, drop: c.drop}
+	if c.sp != nil && c.sp.onRelease != nil {
+		b.onRelease = c.sp.onRelease
+	}
+
 	c.net = runtime.AddCleanup(c, (*backstop[T]).run, b)
 	c.netArg = b
 }

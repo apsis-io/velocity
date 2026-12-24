@@ -98,6 +98,33 @@ func buildSpanConfig(opts []SpanOption) (spanConfig, error) {
 	return cfg, nil
 }
 
+// buildSpanTargetConfig validates the per-target options a heterogeneous
+// slot constructor accepts: stage bits only. Backfill and timeout are
+// scheduling for the whole acquisition and belong to NewSpan or the span
+// operation; a mark is a write-commit concept and means nothing on a read
+// slot. Both were silently dropped before, which read as accepted and
+// ignored.
+func buildSpanTargetConfig(opts []SpanOption, wantMark bool) (spanConfig, error) {
+	for i, opt := range opts {
+		switch opt.kind {
+		case spanOptBackfill, spanOptTimeout:
+			return spanConfig{}, &ConfigError{
+				Option: fmt.Sprintf("span option %d", i),
+				Reason: fmt.Errorf("%w: backfill and timeout are span-level options, set them on NewSpan or the operation", ErrInvalidConfig),
+			}
+		case spanOptMark:
+			if !wantMark {
+				return spanConfig{}, &ConfigError{
+					Option: fmt.Sprintf("span option %d", i),
+					Reason: fmt.Errorf("%w: WithMark does nothing on a read slot", ErrInvalidConfig),
+				}
+			}
+		}
+	}
+
+	return buildSpanConfig(opts)
+}
+
 // WithNeed requires every target cell's monotonic readiness mask to satisfy
 // (ready & bits) == bits before Phase-2 borrow acquisition begins. Waiting in
 // Phase 1 holds zero borrows and fences nothing. Multiple WithNeed options OR
@@ -275,6 +302,11 @@ type spanEntry struct {
 	active  bool
 	granted bool
 	aborted bool
+	// pendingHeld marks an entry that carries the cell's pending count from
+	// holdSpanPending and has not yet reserved a slot; reserveSpan skips its
+	// own increment for it, and releaseSpan drops the hold when no reservation
+	// ever happened.
+	pendingHeld bool
 }
 
 // ---------------------------------------------------------------------------
@@ -615,6 +647,21 @@ func acquireOwnersPhase2[T any](ctx context.Context, owners []*Owner[T], kind bo
 	return awaitOwnersSpan(ctx, w, owners, entries, dl)
 }
 
+// holdOwnersPending is holdTargetsPending for the []*Owner[T] operations,
+// which reach their cells directly rather than through the spanTarget
+// interface.
+func holdOwnersPending[T any](owners []*Owner[T], entries []spanEntry) error {
+	for i, o := range owners {
+		if err := o.c.holdSpanPending(&o.h, modeUnique, &entries[i]); err != nil {
+			releaseOwnerEntries(owners, entries, 0)
+
+			return err
+		}
+	}
+
+	return nil
+}
+
 func releaseOwnerEntries[T any](owners []*Owner[T], entries []spanEntry, mark uint64) {
 	for i := range entries {
 		owners[i].c.releaseSpan(&entries[i], mark)
@@ -858,8 +905,31 @@ func spanMutAsync[T, R any](
 		}
 	}
 
+	// A Future that leaves this function before any borrow exists — a
+	// readiness gate still open, or a backfill try that conflicted — hangs the
+	// pending guard on every cell now, so Release and Move conflict while the
+	// work is owed instead of ending a cell under the Future (Invariant 5).
+	// Every other path already holds borrows or a waiter when it returns.
+	if !preGranted && !preFenced && len(cloned) > 0 {
+		if err := holdOwnersPending(cloned, entries); err != nil {
+			f.Complete(zero[R](), err)
+
+			return f
+		}
+	}
+
 	runAsyncFuture(f, func() (R, error) {
 		defer dl.stop()
+
+		// Registered before anything that can hold or reserve: every failure
+		// below — the gate, a partial Phase-2 registration, cancellation —
+		// unwinds through it, and releaseSpan is flag-idempotent against the
+		// internal rollbacks the await helpers already run.
+		var markOnExit uint64
+
+		defer func() {
+			releaseOwnerEntries(cloned, entries, markOnExit)
+		}()
 
 		if gate != nil {
 			if err := awaitOwnersReadyGate(ctx, gate, cloned, waiters, &dl); err != nil {
@@ -878,12 +948,6 @@ func spanMutAsync[T, R any](
 				return zero[R](), err
 			}
 		}
-
-		var markOnExit uint64
-
-		defer func() {
-			releaseOwnerEntries(cloned, entries, markOnExit)
-		}()
 
 		ptrs := make([]*T, len(cloned))
 		for i, o := range cloned {
@@ -1082,8 +1146,26 @@ func spanViewAsync[T, R any](
 		}
 	}
 
+	// The pending guard, as in spanMutAsync: a Future returned with no
+	// borrow yet protects its cells through Pending.
+	if !preGranted && !preFenced && len(cloned) > 0 {
+		if err := holdOwnersPending(cloned, entries); err != nil {
+			f.Complete(zero[R](), err)
+
+			return f
+		}
+	}
+
 	runAsyncFuture(f, func() (R, error) {
 		defer dl.stop()
+
+		// The unwind defer, as in spanMutAsync: registered before anything
+		// that can hold or reserve.
+		var markOnExit uint64
+
+		defer func() {
+			releaseOwnerEntries(cloned, entries, markOnExit)
+		}()
 
 		if gate != nil {
 			if err := awaitOwnersReadyGate(ctx, gate, cloned, waiters, &dl); err != nil {
@@ -1262,6 +1344,7 @@ type spanTarget interface {
 	reserve(slot *spanEntry, ensureWaiter func() *spanWaiter) error
 	tryReserve(slot *spanEntry) (<-chan struct{}, error)
 	release(entry *spanEntry, commit bool)
+	hold(slot *spanEntry) error
 }
 
 type cellSpanTarget[T any] struct {
@@ -1330,6 +1413,31 @@ func (t cellSpanTarget[T]) release(entry *spanEntry, commit bool) {
 	}
 
 	t.c.releaseSpan(entry, mark)
+}
+
+func (t cellSpanTarget[T]) hold(slot *spanEntry) error {
+	if t.c == nil {
+		return &ReleasedError{Operation: OpSpan}
+	}
+
+	return t.c.holdSpanPending(t.h, t.expected, slot)
+}
+
+// holdTargetsPending hangs the pending guard on every target whose entry does
+// not yet hold one, rolling back on the first refusal. It is what an async
+// span operation calls before returning a Future from a path where no borrow
+// exists yet: with Pending counted, Release, Move, and friends conflict
+// instead of ending a cell the Future still owes borrows on.
+func holdTargetsPending(targets []spanTarget, entries []spanEntry) error {
+	for i := range targets {
+		if err := targets[i].hold(&entries[i]); err != nil {
+			releaseSpanEntries(targets, entries, false)
+
+			return err
+		}
+	}
+
+	return nil
 }
 
 func validateSpanTargets(targets []spanTarget) error {
@@ -1690,6 +1798,13 @@ type Span struct {
 	cfg      spanConfig
 	cfgErr   error
 	targets  []spanTarget
+
+	// draining and drain implement the in-flight wait: a finishing path that
+	// must release the entries creates the channel under mu, and the Update or
+	// Project whose decrement reaches zero closes it. A drain can therefore
+	// never miss a wake — both sides hold mu across their half.
+	drain    chan struct{}
+	draining bool
 }
 
 // NewSpan constructs an empty heterogeneous multi-cell Span. Span-level
@@ -1716,14 +1831,67 @@ type SpanRead[T any] struct {
 	c    *cell[T]
 }
 
-func (s *Span) enrollTarget(t spanTarget, err error) {
+// drainInFlight closes the door to new Update and Project calls, then waits
+// for the ones already running to leave. It is how a finishing path that owns
+// the entries — Run, RunAsync's goroutine, the lease behind OwnSpan's release
+// hook — handles a callback that handed work to another goroutine and walked
+// away: held and busy drop first, so nothing new enters, and the entries stay
+// put until the last in-flight body has returned, which is what makes
+// releasing them afterwards safe.
+func (s *Span) drainInFlight() {
 	s.mu.Lock()
+	s.held = false
+	s.busy = false
+
+	for s.inFlight != 0 {
+		if !s.draining {
+			s.draining = true
+			s.drain = make(chan struct{})
+		}
+
+		ch := s.drain
+		s.mu.Unlock()
+
+		<-ch
+
+		s.mu.Lock()
+	}
+
+	s.mu.Unlock()
+}
+
+// inFlightZeroLocked wakes a drain waiting for this decrement. Called with
+// s.mu held.
+func (s *Span) inFlightZeroLocked() {
+	if s.inFlight == 0 && s.draining {
+		close(s.drain)
+		s.drain = nil
+		s.draining = false
+	}
+}
+
+// enrollTarget appends t to the span's composition and reports whether it
+// was taken. Enrollment is refused while an episode is live — busy between
+// snapshot and finish, held while the borrows are out — because a target
+// added mid-episode is not in the snapshot Acquire captured: its slot would
+// pass the held check and reach the cell with no borrow, which is the data
+// race this guard exists for. The refused constructor call returns an inert
+// slot; the span itself is untouched and reusable once the episode ends.
+func (s *Span) enrollTarget(t spanTarget, err error) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.busy || s.held {
+		return false
+	}
+
 	if err != nil && s.cfgErr == nil {
 		s.cfgErr = err
 	}
 
 	s.targets = append(s.targets, t)
-	s.mu.Unlock()
+
+	return true
 }
 
 // SpanWriteOwner enrolls o in s for exclusive mutable access. Optional
@@ -1733,7 +1901,7 @@ func SpanWriteOwner[T any](s *Span, o *Owner[T], opts ...SpanOption) *SpanWrite[
 		return &SpanWrite[T]{}
 	}
 
-	optCfg, err := buildSpanConfig(opts)
+	optCfg, err := buildSpanTargetConfig(opts, true)
 
 	var (
 		t spanTarget
@@ -1752,7 +1920,9 @@ func SpanWriteOwner[T any](s *Span, o *Owner[T], opts ...SpanOption) *SpanWrite[
 		}
 	}
 
-	s.enrollTarget(t, err)
+	if !s.enrollTarget(t, err) {
+		return &SpanWrite[T]{span: s}
+	}
 
 	return &SpanWrite[T]{span: s, c: c}
 }
@@ -1763,7 +1933,7 @@ func SpanReadOwner[T any](s *Span, o *Owner[T], opts ...SpanOption) *SpanRead[T]
 		return &SpanRead[T]{}
 	}
 
-	optCfg, err := buildSpanConfig(opts)
+	optCfg, err := buildSpanTargetConfig(opts, false)
 
 	var (
 		t spanTarget
@@ -1781,7 +1951,9 @@ func SpanReadOwner[T any](s *Span, o *Owner[T], opts ...SpanOption) *SpanRead[T]
 		}
 	}
 
-	s.enrollTarget(t, err)
+	if !s.enrollTarget(t, err) {
+		return &SpanRead[T]{span: s}
+	}
 
 	return &SpanRead[T]{span: s, c: c}
 }
@@ -1792,7 +1964,7 @@ func SpanWriteShared[T any](s *Span, sh *Shared[T], opts ...SpanOption) *SpanWri
 		return &SpanWrite[T]{}
 	}
 
-	optCfg, err := buildSpanConfig(opts)
+	optCfg, err := buildSpanTargetConfig(opts, true)
 
 	var (
 		t spanTarget
@@ -1811,7 +1983,9 @@ func SpanWriteShared[T any](s *Span, sh *Shared[T], opts ...SpanOption) *SpanWri
 		}
 	}
 
-	s.enrollTarget(t, err)
+	if !s.enrollTarget(t, err) {
+		return &SpanWrite[T]{span: s}
+	}
 
 	return &SpanWrite[T]{span: s, c: c}
 }
@@ -1822,7 +1996,7 @@ func SpanReadShared[T any](s *Span, sh *Shared[T], opts ...SpanOption) *SpanRead
 		return &SpanRead[T]{}
 	}
 
-	optCfg, err := buildSpanConfig(opts)
+	optCfg, err := buildSpanTargetConfig(opts, false)
 
 	var (
 		t spanTarget
@@ -1840,7 +2014,9 @@ func SpanReadShared[T any](s *Span, sh *Shared[T], opts ...SpanOption) *SpanRead
 		}
 	}
 
-	s.enrollTarget(t, err)
+	if !s.enrollTarget(t, err) {
+		return &SpanRead[T]{span: s}
+	}
 
 	return &SpanRead[T]{span: s, c: c}
 }
@@ -1851,7 +2027,7 @@ func SpanReadFrozen[T any](s *Span, f *Frozen[T], opts ...SpanOption) *SpanRead[
 		return &SpanRead[T]{}
 	}
 
-	optCfg, err := buildSpanConfig(opts)
+	optCfg, err := buildSpanTargetConfig(opts, false)
 
 	var (
 		t spanTarget
@@ -1869,7 +2045,9 @@ func SpanReadFrozen[T any](s *Span, f *Frozen[T], opts ...SpanOption) *SpanRead[
 		}
 	}
 
-	s.enrollTarget(t, err)
+	if !s.enrollTarget(t, err) {
+		return &SpanRead[T]{span: s}
+	}
 
 	return &SpanRead[T]{span: s, c: c}
 }
@@ -1897,6 +2075,7 @@ func (w *SpanWrite[T]) Update[R any](fn func(*T) (R, error)) (R, error) {
 	defer func() {
 		w.span.mu.Lock()
 		w.span.inFlight--
+		w.span.inFlightZeroLocked()
 		w.span.mu.Unlock()
 	}()
 
@@ -1947,6 +2126,7 @@ func (r *SpanRead[T]) Project[R any](fn func(T) (R, error)) (R, error) {
 	defer func() {
 		r.span.mu.Lock()
 		r.span.inFlight--
+		r.span.inFlightZeroLocked()
 		r.span.mu.Unlock()
 	}()
 
@@ -2004,6 +2184,39 @@ func (l *SpanLease) finish(commit bool) error {
 	l.entries = nil
 	l.mu.Unlock()
 
+	releaseSpanEntries(targets, entries, commit)
+
+	return nil
+}
+
+// finishDraining is the variant of finish for the paths whose lease is
+// unreachable by hand — Run's deferred commit, RunAsync's goroutine, the
+// release hook behind an OwnSpan owner. Instead of reporting ConflictError
+// when callbacks handed work to goroutines still inside Update, it closes
+// the door, waits for them, and lets go of every entry: a caller with no
+// handle on the lease cannot retry, so an error would only leak the cells.
+func (l *SpanLease) finishDraining(commit bool) error {
+	if l == nil {
+		return nil
+	}
+
+	l.mu.Lock()
+	if l.released {
+		l.mu.Unlock()
+
+		return nil
+	}
+
+	span := l.span
+	targets := l.targets
+	entries := l.entries
+	l.released = true
+	l.span = nil
+	l.targets = nil
+	l.entries = nil
+	l.mu.Unlock()
+
+	span.drainInFlight()
 	releaseSpanEntries(targets, entries, commit)
 
 	return nil
@@ -2104,11 +2317,7 @@ func (s *Span) Run(ctx context.Context, fn func() error) error {
 	commit := false
 
 	defer func() {
-		if commit {
-			_ = lease.Commit()
-		} else {
-			_ = lease.Release()
-		}
+		_ = lease.finishDraining(commit)
 	}()
 
 	err = fn()
@@ -2237,15 +2446,35 @@ func (s *Span) RunAsync(ctx context.Context, fn func() error) *traits.Future[str
 		}
 	}
 
+	// The pending guard, as in the async span operations: with no borrow yet
+	// handed out, Pending is what keeps the cells alive under the Future.
+	if !preGranted && !preFenced && len(targets) > 0 {
+		if err := holdTargetsPending(targets, entries); err != nil {
+			s.mu.Lock()
+			s.busy = false
+			s.mu.Unlock()
+			f.Complete(struct{}{}, err)
+
+			return f
+		}
+	}
+
 	runAsyncFuture(f, func() (struct{}, error) {
 		defer dl.stop()
 
+		// The unwind defer, as in the async span operations: registered
+		// before anything that can hold or reserve. finishDraining drops
+		// held and busy, waits out any in-flight Update, and releases every
+		// entry — on success with the commit bits, on any failure without.
+		commit := false
+
+		defer func() {
+			lease := &SpanLease{span: s, targets: targets, entries: entries}
+			_ = lease.finishDraining(commit)
+		}()
+
 		if gate != nil {
 			if err := awaitReadyGate(ctx, gate, targets, waiters, &dl); err != nil {
-				s.mu.Lock()
-				s.busy = false
-				s.mu.Unlock()
-
 				return struct{}{}, err
 			}
 		}
@@ -2254,18 +2483,10 @@ func (s *Span) RunAsync(ctx context.Context, fn func() error) *traits.Future[str
 		case preGranted:
 		case preFenced:
 			if err := awaitTargetsSpan(ctx, w, targets, entries, &dl); err != nil {
-				s.mu.Lock()
-				s.busy = false
-				s.mu.Unlock()
-
 				return struct{}{}, err
 			}
 		default:
 			if err := acquireTargetsPhase2(ctx, targets, cfg, entries, &dl); err != nil {
-				s.mu.Lock()
-				s.busy = false
-				s.mu.Unlock()
-
 				return struct{}{}, err
 			}
 		}
@@ -2273,17 +2494,6 @@ func (s *Span) RunAsync(ctx context.Context, fn func() error) *traits.Future[str
 		s.mu.Lock()
 		s.held = true
 		s.mu.Unlock()
-
-		commit := false
-
-		defer func() {
-			s.mu.Lock()
-			s.held = false
-			s.busy = false
-			s.mu.Unlock()
-
-			releaseSpanEntries(targets, entries, commit)
-		}()
 
 		err := fn()
 		if err == nil {
@@ -2348,11 +2558,7 @@ func OwnSpan[U any](ctx context.Context, s *Span, build func() (U, error), opts 
 	c := newCell(val, modeUnique, 0, cfg.drop, cfg.clone)
 	c.sp = &spanState{
 		onRelease: func(commit bool) error {
-			if commit {
-				return lease.Commit()
-			}
-
-			return lease.Release()
+			return lease.finishDraining(commit)
 		},
 	}
 	armNet(c)

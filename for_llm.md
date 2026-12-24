@@ -107,9 +107,9 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
   - `SpanOption`: `WithNeed(bits uint64)` (wait without holding borrows until all cells have `bits`), `WithMark(bits uint64)` (OR `bits` on commit), `WithBackfill(maxSkips int)` (FIFO fairness cap avoiding convoys), `WithTimeout(d time.Duration)` (lazy acquisition bound shared across Phase 1 & Phase 2; 0 timer allocs when uncontended; `d <= 0` for non-blocking try returning `context.DeadlineExceeded`).
 - Heterogeneous spans:
   - `s := ownership.NewSpan(opts...)`
-  - `w := ownership.SpanWriteOwner(s, o, cellOpts...)` / `SpanWriteShared(s, sh, cellOpts...)`
-  - `r := ownership.SpanReadOwner(s, o, cellOpts...)` / `SpanReadShared` / `SpanReadFrozen`
-  - Execute via `s.Run(ctx, fn)`, `s.RunAsync(ctx, fn)`, or `lease, err := s.Acquire(ctx)` (`lease.Commit()` / `lease.Release()`).
+  - `w := ownership.SpanWriteOwner(s, o, cellOpts...)` / `SpanWriteShared(s, sh, cellOpts...)`; `r := ownership.SpanReadOwner(s, o, cellOpts...)` / `SpanReadShared` / `SpanReadFrozen` — per-target `cellOpts` are stage bits only (`WithNeed`/`WithMark`); `WithBackfill`/`WithTimeout` are span-level and a mark on a read slot is a `ConfigError`.
+  - Enrollment is refused while an episode is live (between `Acquire` and release): a mid-`Run` `SpanWriteOwner(s, o)` returns an inert slot whose `Update` reports `ErrReleased` — it cannot reach the cell without a borrow.
+  - Execute via `s.Run(ctx, fn)`, `s.RunAsync(ctx, fn)`, or `lease, err := s.Acquire(ctx)` (`lease.Commit()` / `lease.Release()`, manual release retries on `ErrConflict` while in-flight `Update`s finish). `Run`/`RunAsync`/`OwnSpan`'s release drain in-flight callbacks instead of failing: a Future or owner handed out before any borrow exists holds `Pending` on every cell (Invariant 5), so `Release`/`Move` conflict until it resolves — abort a stuck one with `Seal` or the `ctx`, not `Release`.
 - Owned spans (first-class `*Owner`, opt-in `WithDrop`):
   - `OwnSpan[U](ctx, s, build func() (U, error), opts ...Option[U]) (*Owner[U], error)`
   - `OwnSpanMut[T](ctx, owners, opts...) (*Owner[[]*T], error)` (and method on `Shards`/`ShardMap`)

@@ -483,6 +483,38 @@ func (c *cell[T]) popSpanHeadLocked() {
 	}
 }
 
+// holdSpanPending increments the cell's pending count without reserving a
+// span slot. It is the guard behind the async span operations: a Future is in
+// the caller's hands before any borrow exists, so the pending count is what
+// keeps Release, Move, and friends from ending the cell under it. entry
+// records the hold; when the entry later reserves a slot, reserveSpan skips
+// its own increment, so the cell's pending counts the obligation exactly
+// once from hold to releaseSpan.
+func (c *cell[T]) holdSpanPending(h *handle, expected mode, slot *spanEntry) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if err := c.checkHandle(h, OpSpan); err != nil {
+		return err
+	}
+
+	if c.mode != expected {
+		return &MovedError{Operation: OpSpan}
+	}
+
+	if c.sealed {
+		return &SealedError{Operation: OpSpan}
+	}
+
+	c.pending++
+	h.pending++
+
+	slot.h = h
+	slot.pendingHeld = true
+
+	return nil
+}
+
 // reserveSpan reserves a multi-cell span entry on this cell into slot. If the
 // cell is compatible and no earlier span is queued, slot is granted immediately
 // without needing a waiter; otherwise ensureWaiter provides the shared
@@ -504,9 +536,14 @@ func (c *cell[T]) reserveSpan(h *handle, expected mode, slot *spanEntry, kind bo
 		return &SealedError{Operation: OpSpan}
 	}
 
-	c.pending++
-	h.pending++
+	// A slot that arrived holding a pending count from holdSpanPending keeps
+	// it; the hold becomes the reservation's count.
+	if !slot.pendingHeld {
+		c.pending++
+		h.pending++
+	}
 
+	slot.pendingHeld = false
 	slot.h = h
 	slot.kind = kind
 	slot.active = true
@@ -565,8 +602,12 @@ func (c *cell[T]) tryReserveSpan(h *handle, expected mode, slot *spanEntry, kind
 
 	if c.sp == nil || len(c.sp.spanQueue) == 0 {
 		if kind == borrowWrite && !c.writer && c.readers == 0 {
-			c.pending++
-			h.pending++
+			if !slot.pendingHeld {
+				c.pending++
+				h.pending++
+			}
+
+			slot.pendingHeld = false
 			c.writer = true
 			h.borrows++
 			slot.h = h
@@ -578,8 +619,12 @@ func (c *cell[T]) tryReserveSpan(h *handle, expected mode, slot *spanEntry, kind
 		}
 
 		if kind == borrowRead && !c.writer {
-			c.pending++
-			h.pending++
+			if !slot.pendingHeld {
+				c.pending++
+				h.pending++
+			}
+
+			slot.pendingHeld = false
 			c.readers++
 			h.borrows++
 			slot.h = h
@@ -603,6 +648,18 @@ func (c *cell[T]) releaseSpan(entry *spanEntry, markBits uint64) {
 	defer c.mu.Unlock()
 
 	if !entry.active || entry.aborted {
+		// A hold from holdSpanPending that never reached a reservation still
+		// owes the cell its pending count — the async span operation failed or
+		// was canceled in Phase 1. Drop it exactly once.
+		if entry.pendingHeld && !entry.aborted {
+			entry.pendingHeld = false
+			c.pending--
+			entry.h.pending--
+
+			c.changedLocked()
+			c.signalDrainedLocked()
+		}
+
 		return
 	}
 

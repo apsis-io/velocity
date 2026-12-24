@@ -301,18 +301,30 @@ func TestStagedSpanCancelSealAndReleaseWhileWaiting(t *testing.T) {
 		t.Fatalf("sealed staged span = %v, want ErrSealed", err)
 	}
 
-	// 3. Release (e.g. chunk unload) aborts Phase-1 waiters immediately.
+	// 3. Release conflicts while the staged span's Future is outstanding —
+	// the Future holds Pending on the cell precisely so a chunk unload cannot
+	// end it under the promised work. The abort path is Seal (or ctx cancel,
+	// as in case 1): Seal rejects the cell and aborts the Phase-1 waiter
+	// immediately, which is what releases the pending count.
 	c2 := ownership.Own(0)
 	relFut := ownership.SpanMutAsync(longCtx, []*ownership.Owner[int]{c2}, func([]*int) (int, error) {
 		return 1, nil
 	}, ownership.WithNeed(stageTerrain))
 
-	if err := c2.Release(); err != nil {
-		t.Fatalf("c2.Release: %v", err)
+	if err := c2.Release(); !errors.Is(err, ownership.ErrConflict) {
+		t.Fatalf("c2.Release under a staged Future = %v, want ErrConflict", err)
 	}
 
-	if _, err := relFut.Await(waitCtx); !errors.Is(err, ownership.ErrReleased) {
-		t.Fatalf("released staged span = %v, want ErrReleased", err)
+	if err := c2.Seal(); err != nil {
+		t.Fatalf("c2.Seal: %v", err)
+	}
+
+	if _, err := relFut.Await(waitCtx); !errors.Is(err, ownership.ErrSealed) {
+		t.Fatalf("sealed staged span = %v, want ErrSealed", err)
+	}
+
+	if err := c2.Release(); err != nil {
+		t.Fatalf("c2.Release after Seal: %v", err)
 	}
 }
 
