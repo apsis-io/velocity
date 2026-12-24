@@ -139,3 +139,9 @@ step VERSION SUMMARY="":
         git tag -a "$mod/$ver" -m "$msg"
     done
     git push origin main "analysis/$ver" "teleos/$ver" "failsafeown/$ver"
+
+# The drift guard is a local instrument: benchmark medians on shared CI
+# runners swing past any meaningful band between consecutive runs, so the
+# guard only runs where the published tables were measured.
+bench-drift:
+    go -C benchmarks test ./... -run TestPublishedNumbersHaveNotDrifted -v

@@ -94,6 +94,16 @@ func TestPublishedNumbersHaveNotDrifted(t *testing.T) {
 		t.Skip("drift check runs the real benchmarks; -short skips it")
 	}
 
+	// A local instrument, deliberately: on shared CI runners the medians
+	// swing past any meaningful band between two consecutive runs of the
+	// same infrastructure (the ErrGroup ratio measured 1.16 and then 1.53
+	// — a 32% swing with the code untouched). A guard that fires on noise
+	// trains people to ignore it. Run it where the tables were measured,
+	// via just bench-drift.
+	if os.Getenv("GITHUB_ACTIONS") != "" {
+		t.Skip("shared-runner medians swing past any band; the drift guard is local — just bench-drift")
+	}
+
 	if out, err := exec.Command("go", "build", "./...").CombinedOutput(); err != nil {
 		t.Fatalf("the module does not build, so a drift reading would be fiction: %v\n%s", err, out)
 	}
