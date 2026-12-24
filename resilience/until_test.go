@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/apsis-io/velocity/resilience"
+	"github.com/apsis-io/velocity/traits"
 )
 
 func TestRetryUntilStopsWhenTheConditionHolds(t *testing.T) {
@@ -115,8 +116,12 @@ func TestRetryUntilValidation(t *testing.T) {
 	//lint:ignore SA1012 a nil context is what is under test
 	_, err = resilience.RetryUntil(nil, resilience.UntilPolicy{MaxAttempts: 1},
 		func(context.Context) (int, bool, error) { return 0, true, nil })
-	if !errors.Is(err, context.Canceled) {
+	if !errors.Is(err, traits.ErrNilContext) {
 		t.Fatalf("nil ctx = %v", err)
+	}
+
+	if errors.Is(err, context.Canceled) {
+		t.Fatal("nil ctx masqueraded as a cancellation — callers exclude Canceled as ordinary")
 	}
 }
 

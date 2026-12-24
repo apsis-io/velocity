@@ -2,9 +2,11 @@ package resilience
 
 import (
 	"context"
-	"github.com/apsis-io/velocity/nexty"
 	"slices"
 	"time"
+
+	"github.com/apsis-io/velocity/nexty"
+	"github.com/apsis-io/velocity/traits"
 )
 
 // ManualClock is a Clock that moves only when told to, for deterministic
@@ -66,6 +68,10 @@ func (c *ManualClock) Now() time.Time {
 // reported instead, as the real clock would, but the clock still advances
 // so a test's timeline stays consistent.
 func (c *ManualClock) Sleep(ctx context.Context, d time.Duration) error {
+	if ctx == nil {
+		return traits.ErrNilContext
+	}
+
 	c.mu.Lock()
 	c.sleeps++
 	c.mu.Unlock()
@@ -127,7 +133,13 @@ func (c *ManualClock) advanceTo(target time.Time) {
 		}
 
 		if next == nil {
-			c.now = target
+			// Never step backward: two concurrent Advance or Sleep calls
+			// compute their targets apart, and the smaller one landing last
+			// would otherwise rewind the reading past timers already run.
+			if target.After(c.now) {
+				c.now = target
+			}
+
 			c.mu.Unlock()
 
 			return

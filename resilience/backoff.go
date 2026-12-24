@@ -42,11 +42,15 @@ func ExponentialBackoff(base, max time.Duration, jitter float64) (Backoff, error
 
 		factor := 1 + (rand.Float64()*2-1)*jitter
 
-		result := time.Duration(math.Round(float64(delay) * factor))
-		if result > max {
+		// Compare in float64 before converting: at delay == max the product
+		// can reach 2^63, and where ARM64 saturates that conversion to
+		// MaxInt64, amd64's CVTTSD2SI produces MinInt64 — a negative duration
+		// that slips past a Duration-typed ceiling check as an instant sleep.
+		scaled := math.Round(float64(delay) * factor)
+		if scaled >= float64(max) {
 			return max
 		}
 
-		return result
+		return time.Duration(scaled)
 	}, nil
 }

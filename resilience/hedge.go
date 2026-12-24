@@ -3,10 +3,13 @@ package resilience
 import (
 	"context"
 	"errors"
-	"github.com/apsis-io/velocity/nexty"
 	"math"
+	"runtime/debug"
 	"slices"
 	"time"
+
+	"github.com/apsis-io/velocity/nexty"
+	"github.com/apsis-io/velocity/traits"
 )
 
 // HedgeHooks lets a caller observe hedged execution without the package
@@ -74,10 +77,15 @@ type HedgePolicy[T any] struct {
 // cancelled once another attempt wins. It must be safe to run concurrently
 // with itself: hedging replays the operation, so an operation that is not
 // replay-safe must not be hedged.
+//
+// Every attempt reports exactly once, on any exit: a panic becomes a
+// *traits.Panic and a runtime.Goexit becomes traits.ErrCallbackExit —
+// including in the losing arms that report after Hedge has returned, which
+// run on a goroutine whose panic would otherwise take the process down.
 func Hedge[T any](ctx context.Context, policy HedgePolicy[T], fn func(context.Context, int) (T, error)) (T, error) {
 	var zero T
 	if ctx == nil {
-		return zero, &PolicyError{Cause: context.Canceled}
+		return zero, &PolicyError{Cause: traits.ErrNilContext}
 	}
 
 	if fn == nil {
@@ -160,19 +168,48 @@ func (r *hedgeRun[T]) launch() {
 	timed := r.policy.Hooks.OnAttemptComplete != nil
 
 	go func() {
-		var start time.Time
+		var (
+			value    T
+			err      error
+			panicked *traits.Panic
+			returned bool
+			start    time.Time
+		)
+
 		if timed {
 			start = r.clock.Now()
 		}
 
-		value, err := r.fn(r.ctx, attempt)
+		// The result is sent on every exit, in one deferred function: a panic
+		// becomes a *traits.Panic and a runtime.Goexit — t.Fatal inside a mock
+		// — becomes traits.ErrCallbackExit. Without it a Goexit leaves
+		// launched counted but nothing reporting, which hangs collect forever
+		// when no winner arrives and leaks reap as a goroutine when one does,
+		// and a panic in a losing arm that surfaces after Hedge has returned
+		// would take the process with it from a goroutine no caller can
+		// recover.
+		defer func() {
+			if v := recover(); v != nil {
+				panicked = &traits.Panic{Value: v, Stack: debug.Stack()}
+			}
 
-		var duration time.Duration
-		if timed {
-			duration = r.clock.Now().Sub(start)
-		}
+			switch {
+			case panicked != nil:
+				err = panicked
+			case !returned:
+				err = traits.ErrCallbackExit
+			}
 
-		r.results <- hedgeResult[T]{attempt: attempt, value: value, err: err, duration: duration}
+			var duration time.Duration
+			if timed {
+				duration = r.clock.Now().Sub(start)
+			}
+
+			r.results <- hedgeResult[T]{attempt: attempt, value: value, err: err, duration: duration}
+		}()
+
+		value, err = r.fn(r.ctx, attempt)
+		returned = true
 	}()
 
 	r.schedule()

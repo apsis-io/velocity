@@ -192,10 +192,10 @@ Zero-dependency observability: W3C trace-context spans and Prometheus-style metr
 
 ### `resilience`
 
-- `Retry[T](ctx, Policy{MaxAttempts, Backoff, Retryable, Clock, Hooks}, fn) (T, error)`
-- `RetryUntil[T](ctx, UntilPolicy{MaxAttempts, Backoff, Clock, Hooks}, probe func(context.Context) (T, bool, error)) (T, error)`
+- `Retry[T](ctx, Policy{MaxAttempts, Backoff, Retryable, Clock}, fn) (T, error)`
+- `RetryUntil[T](ctx, UntilPolicy{MaxAttempts, Backoff, Clock}, probe func(context.Context) (T, bool, error)) (T, error)`
 - `ExponentialBackoff(base, max time.Duration, jitter float64) (Backoff, error)`
-- `NewBreaker(BreakerPolicy{Trip, OpenFor, HalfOpenMax, Failure, Clock, Hooks}) (*Breaker, error)` — `Do[T](ctx, fn)`, `Allow()`, `State()`, `Counts()`, `Reset()`. Trips: `ConsecutiveFailures(n)`, `FailureRatio(ratio, minReq)`.
+- `NewBreaker(BreakerPolicy{Trip, OpenFor, Interval, MaxProbes, SuccessesToClose, Failure, Clock, Hooks}) (*Breaker, error)` — `Do[T](ctx, fn)`, `Allow()`, `State()`, `Counts()`, `Reset()`. Trips: `ConsecutiveFailures(n)`, `FailureRatio(ratio, minReq)`. Errors the `Failure` classifier excludes are **neutral**: the probe slot frees, no counts move, HalfOpen stays — a canceled probe never closes onto a dead backend.
 - `Hedge[T](ctx, HedgePolicy[T]{MaxAttempts, Delay, Budget, Retryable, Discard, Clock, Hooks}, fn func(context.Context, int) (T, error)) (T, error)`
   - `NewHedgeBudget(ratio float64, burst int)`, `NewLatencyDelay(quantile float64, window, minSamples int, warmup time.Duration)`.
 - `NewManualClock(start)` for deterministic tests.

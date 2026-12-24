@@ -3,8 +3,10 @@ package resilience
 import (
 	"context"
 	"errors"
-	"github.com/apsis-io/velocity/nexty"
 	"time"
+
+	"github.com/apsis-io/velocity/nexty"
+	"github.com/apsis-io/velocity/traits"
 )
 
 // State is a circuit breaker position.
@@ -90,6 +92,12 @@ type BreakerPolicy struct {
 	// to exclude that, since it says nothing about the protected resource:
 	//
 	//	Failure: func(err error) bool { return !errors.Is(err, context.Canceled) }
+	//
+	// An error the classifier excludes is neutral: it moves no counts and no
+	// state — a HalfOpen probe slot is freed and the breaker waits for the
+	// next probe, so a canceled probe cannot close the breaker onto a backend
+	// that never answered, and a cancellation in Closed cannot reset the
+	// consecutive-failure run mid-incident.
 	Failure Classifier
 	Clock   Clock
 	Hooks   BreakerHooks
@@ -156,7 +164,7 @@ func NewBreaker(policy BreakerPolicy) (*Breaker, error) {
 func (b *Breaker) Do[T any](ctx context.Context, fn func(context.Context) (T, error)) (T, error) {
 	var zero T
 	if ctx == nil {
-		return zero, &PolicyError{Cause: context.Canceled}
+		return zero, &PolicyError{Cause: traits.ErrNilContext}
 	}
 
 	if fn == nil {
@@ -291,16 +299,27 @@ func (b *Breaker) report(generation uint64, err error) {
 	}
 
 	failed := err != nil && (b.policy.Failure == nil || b.policy.Failure(err))
+	neutral := err != nil && !failed
 
-	b.counts.Requests++
-	if failed {
-		b.counts.Failures++
-		b.counts.ConsecutiveFailures++
-		b.counts.ConsecutiveSuccesses = 0
-	} else {
-		b.counts.Successes++
-		b.counts.ConsecutiveSuccesses++
-		b.counts.ConsecutiveFailures = 0
+	// An outcome the Failure classifier excluded — the caller's own
+	// cancellation, or the winner of a hedge cancelling its losers — says
+	// nothing about the protected resource. Counting it as a success would
+	// let one canceled probe close a HalfOpen breaker onto a dead backend and
+	// reset ConsecutiveFailures in the middle of an incident; counting it as
+	// a failure would punish the callers the classifier was written for. So
+	// a neutral report frees the probe slot and touches nothing else: no
+	// counts, no state change, the next probe decides.
+	if !neutral {
+		b.counts.Requests++
+		if failed {
+			b.counts.Failures++
+			b.counts.ConsecutiveFailures++
+			b.counts.ConsecutiveSuccesses = 0
+		} else {
+			b.counts.Successes++
+			b.counts.ConsecutiveSuccesses++
+			b.counts.ConsecutiveFailures = 0
+		}
 	}
 
 	switch b.state {
@@ -312,7 +331,7 @@ func (b *Breaker) report(generation uint64, err error) {
 		b.inflight--
 		if failed {
 			transition = b.enterLocked(Open, now)
-		} else if b.counts.ConsecutiveSuccesses >= b.policy.SuccessesToClose {
+		} else if !neutral && b.counts.ConsecutiveSuccesses >= b.policy.SuccessesToClose {
 			transition = b.enterLocked(Closed, now)
 		}
 	}

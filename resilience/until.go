@@ -1,6 +1,10 @@
 package resilience
 
-import "context"
+import (
+	"context"
+
+	"github.com/apsis-io/velocity/traits"
+)
 
 // UntilPolicy configures RetryUntil. It is a separate type from Policy
 // because a condition has no retryable-error notion to classify: a probe
@@ -38,7 +42,7 @@ type UntilPolicy struct {
 func RetryUntil[T any](ctx context.Context, policy UntilPolicy, probe func(context.Context) (T, bool, error)) (T, error) {
 	var zero T
 	if ctx == nil {
-		return zero, &PolicyError{Cause: context.Canceled}
+		return zero, &PolicyError{Cause: traits.ErrNilContext}
 	}
 
 	if probe == nil {

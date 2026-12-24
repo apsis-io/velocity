@@ -3,6 +3,8 @@ package resilience
 import (
 	"context"
 	"time"
+
+	"github.com/apsis-io/velocity/traits"
 )
 
 // Clock supplies time to Retry and Breaker: the current reading,
@@ -32,6 +34,10 @@ func (realClock) Now() time.Time { return time.Now() }
 func (realClock) AfterFunc(d time.Duration, f func()) Timer { return time.AfterFunc(d, f) }
 
 func (realClock) Sleep(ctx context.Context, delay time.Duration) error {
+	if ctx == nil {
+		return traits.ErrNilContext
+	}
+
 	if delay <= 0 {
 		select {
 		case <-ctx.Done():

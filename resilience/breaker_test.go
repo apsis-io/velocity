@@ -442,8 +442,12 @@ func TestBreakerFailureClassifierAndDoneContext(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := b.Counts(); got.Requests != 1 || got.Failures != 0 || got.Successes != 1 {
-		t.Fatalf("ignored error counted as failure: %+v", got)
+	// An error the classifier excludes is neutral: it says nothing about the
+	// resource, so it is not a failure — and, no longer, a success either.
+	// Counting it as a success let one canceled probe close a HalfOpen
+	// breaker onto a dead backend.
+	if got := b.Counts(); got.Requests != 0 || got.Failures != 0 || got.Successes != 0 {
+		t.Fatalf("excluded error was counted at all: %+v", got)
 	}
 
 	ctx, cancel := context.WithCancelCause(context.Background())
@@ -457,7 +461,9 @@ func TestBreakerFailureClassifierAndDoneContext(t *testing.T) {
 		t.Fatalf("done context Do = %v, ran=%t", err, ran)
 	}
 
-	if got := b.Counts(); got.Requests != 1 {
+	// Nothing counted here either: the done context never reached admit, and
+	// the canceled call above is neutral, so the window stays empty.
+	if got := b.Counts(); got.Requests != 0 {
 		t.Fatalf("done context counted: %+v", got)
 	}
 }
@@ -551,5 +557,83 @@ func TestRetryStopsOnOpenBreaker(t *testing.T) {
 	})
 	if !errors.Is(err, resilience.ErrOpen) || calls != 2 {
 		t.Fatalf("Retry = %v after %d calls, want ErrOpen after 2", err, calls)
+	}
+}
+
+// The excluded-outcome catastrophe: a dead backend, a HalfOpen probe that
+// comes back context.Canceled because the client gave up. The old contract
+// counted the cancellation as a success and closed the breaker onto the
+// corpse; the neutral contract releases the probe slot and decides nothing.
+func TestBreakerNeutralProbeDoesNotCloseHalfOpen(t *testing.T) {
+	clock := resilience.NewManualClock(time.Unix(0, 0))
+	b := newBreaker(t, clock, nil, resilience.BreakerPolicy{
+		Trip:             resilience.ConsecutiveFailures(1),
+		OpenFor:          time.Minute,
+		SuccessesToClose: 1,
+		Failure:          func(err error) bool { return !errors.Is(err, context.Canceled) },
+	})
+
+	_, _ = b.Do(context.Background(), func(context.Context) (int, error) {
+		return 0, errors.New("dead backend")
+	})
+
+	if b.State() != resilience.Open {
+		t.Fatalf("state = %v after a failure, want Open", b.State())
+	}
+
+	clock.Advance(time.Minute)
+
+	if b.State() != resilience.HalfOpen {
+		t.Fatalf("state = %v after OpenFor, want HalfOpen", b.State())
+	}
+
+	_, err := b.Do(context.Background(), func(context.Context) (int, error) {
+		return 0, context.Canceled
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("probe = %v", err)
+	}
+
+	if state := b.State(); state != resilience.HalfOpen {
+		t.Fatalf("a canceled probe moved the breaker to %v — the backend is still dead", state)
+	}
+
+	// The probe slot is free again, and a real success closes.
+	if _, err := b.Do(context.Background(), func(context.Context) (int, error) { return 1, nil }); err != nil {
+		t.Fatalf("healthy probe = %v", err)
+	}
+
+	if state := b.State(); state != resilience.Closed {
+		t.Fatalf("state = %v after a real success, want Closed", state)
+	}
+}
+
+// In Closed, an excluded error must not reset the consecutive-failure run:
+// a cancellation in the middle of an incident does not buy the backend a
+// fresh streak.
+func TestBreakerNeutralErrorDoesNotResetConsecutiveFailures(t *testing.T) {
+	clock := resilience.NewManualClock(time.Unix(0, 0))
+	b := newBreaker(t, clock, nil, resilience.BreakerPolicy{
+		Trip:    resilience.ConsecutiveFailures(3),
+		OpenFor: time.Minute,
+		Failure: func(err error) bool { return !errors.Is(err, context.Canceled) },
+	})
+
+	for range 2 {
+		_, _ = b.Do(context.Background(), func(context.Context) (int, error) {
+			return 0, errors.New("incident")
+		})
+	}
+
+	_, _ = b.Do(context.Background(), func(context.Context) (int, error) {
+		return 0, context.Canceled
+	})
+
+	_, _ = b.Do(context.Background(), func(context.Context) (int, error) {
+		return 0, errors.New("incident")
+	})
+
+	if state := b.State(); state != resilience.Open {
+		t.Fatalf("state = %v after three failures split by a cancellation, want Open", state)
 	}
 }

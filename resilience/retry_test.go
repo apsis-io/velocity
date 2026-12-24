@@ -3,12 +3,14 @@ package resilience_test
 import (
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/apsis-io/velocity/resilience"
+	"github.com/apsis-io/velocity/traits"
 )
 
 type fakeClock struct {
@@ -261,5 +263,74 @@ func TestGiveUpIsOneErrorWhicheverBoundBinds(t *testing.T) {
 
 	if !errors.Is(byContext, context.DeadlineExceeded) {
 		t.Fatalf("context give-up = %v, want the deadline reachable underneath", byContext)
+	}
+}
+
+// A nil context is traits.ErrNilContext, not a PolicyError whose Cause
+// masquerades as context.Canceled: nearly every caller excludes Canceled as
+// an ordinary cancellation, and a nil-ctx bug that rides inside it is
+// invisible to exactly the handlers built to filter that case.
+func TestNilContextIsErrNilContextEverywhere(t *testing.T) {
+	//lint:ignore SA1012 a nil context is what is under test
+	_, err := resilience.Retry(nil, resilience.Policy{MaxAttempts: 1}, func(context.Context) (int, error) { return 0, nil })
+	if !errors.Is(err, traits.ErrNilContext) || errors.Is(err, context.Canceled) {
+		t.Errorf("Retry(nil) = %v", err)
+	}
+
+	//lint:ignore SA1012 a nil context is what is under test
+	_, err = resilience.RetryUntil(nil, resilience.UntilPolicy{MaxAttempts: 1},
+		func(context.Context) (int, bool, error) { return 0, true, nil })
+	if !errors.Is(err, traits.ErrNilContext) || errors.Is(err, context.Canceled) {
+		t.Errorf("RetryUntil(nil) = %v", err)
+	}
+
+	//lint:ignore SA1012 a nil context is what is under test
+	_, err = resilience.Hedge(nil, resilience.HedgePolicy[int]{MaxAttempts: 2, Delay: func(int) time.Duration { return 0 }},
+		func(context.Context, int) (int, error) { return 0, nil })
+	if !errors.Is(err, traits.ErrNilContext) || errors.Is(err, context.Canceled) {
+		t.Errorf("Hedge(nil) = %v", err)
+	}
+
+	b, berr := resilience.NewBreaker(resilience.BreakerPolicy{Trip: resilience.ConsecutiveFailures(1), OpenFor: time.Second})
+	if berr != nil {
+		t.Fatal(berr)
+	}
+
+	//lint:ignore SA1012 a nil context is what is under test
+	_, err = b.Do(nil, func(context.Context) (int, error) { return 0, nil })
+	if !errors.Is(err, traits.ErrNilContext) || errors.Is(err, context.Canceled) {
+		t.Errorf("Breaker.Do(nil) = %v", err)
+	}
+
+	if err := resilience.RealClock().Sleep(nil, time.Millisecond); !errors.Is(err, traits.ErrNilContext) {
+		//lint:ignore SA1012 a nil context is what is under test
+		t.Errorf("RealClock.Sleep(nil) = %v", err)
+	}
+
+	clock := resilience.NewManualClock(time.Unix(0, 0))
+
+	//lint:ignore SA1012 a nil context is what is under test
+	if err := clock.Sleep(nil, time.Millisecond); !errors.Is(err, traits.ErrNilContext) {
+		t.Errorf("ManualClock.Sleep(nil) = %v", err)
+	}
+}
+
+// ExponentialBackoff's jitter multiply at delay == max can reach 2^63, and
+// amd64's float-to-int conversion of that is MinInt64 — a negative delay that
+// slipped past the ceiling check as an instant sleep. Nothing the backoff
+// returns may be negative, whatever the platform's conversion semantics.
+func TestExponentialBackoffNeverNegativeAtMaxCeiling(t *testing.T) {
+	backoff, err := resilience.ExponentialBackoff(time.Nanosecond, math.MaxInt64, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Attempts deep enough that every delay is the ceiling itself.
+	for attempt := 70; attempt < 90; attempt++ {
+		for range 500 {
+			if d := backoff(attempt); d < 0 {
+				t.Fatalf("backoff(%d) = %v — the jitter multiply overflowed the conversion", attempt, d)
+			}
+		}
 	}
 }

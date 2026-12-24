@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/apsis-io/velocity/resilience"
+	"github.com/apsis-io/velocity/traits"
 )
 
 func fixedDelay(d time.Duration) resilience.Backoff {
@@ -689,5 +691,82 @@ func TestNaNFloatParametersRejected(t *testing.T) {
 
 	if _, err := resilience.ExponentialBackoff(time.Millisecond, time.Second, math.NaN()); !errors.Is(err, resilience.ErrInvalidBackoff) {
 		t.Fatalf("ExponentialBackoff(NaN) = %v, want ErrInvalidBackoff", err)
+	}
+}
+
+// A mock whose callback ends through runtime.Goexit — what t.Fatal does —
+// still reports: every attempt's result is sent from a deferred function, so
+// the run ends with ErrCallbackExit instead of hanging collect until the
+// deadline and leaking reap behind it.
+func TestHedgeGoexitReportsErrCallbackExit(t *testing.T) {
+	start := time.Now()
+
+	_, err := resilience.Hedge(context.Background(), resilience.HedgePolicy[int]{
+		MaxAttempts: 2,
+		Delay:       func(int) time.Duration { return 0 },
+	}, func(context.Context, int) (int, error) {
+		runtime.Goexit()
+		return 0, nil
+	})
+
+	if !errors.Is(err, traits.ErrCallbackExit) {
+		t.Fatalf("all-Goexit hedge = %v, want ErrCallbackExit", err)
+	}
+
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("hedge took %v — collect waited on a result that never came", elapsed)
+	}
+}
+
+// A panic in a losing arm that surfaces after Hedge has returned must not
+// reach the process: the reap goroutine's deferred recover turns it into a
+// *traits.Panic result and moves on.
+func TestHedgeLosingArmPanicIsRecovered(t *testing.T) {
+	goPanic := make(chan struct{})
+
+	sawPanic := make(chan error, 1)
+
+	_, err := resilience.Hedge(context.Background(), resilience.HedgePolicy[int]{
+		MaxAttempts: 2,
+		// Attempt 1 launches while attempt 0 is still running, loses the race
+		// when attempt 0 wins, and panics on the way out — after Hedge has
+		// already returned the winner.
+		Delay: func(int) time.Duration { return 10 * time.Millisecond },
+		Hooks: resilience.HedgeHooks{
+			OnAttemptComplete: func(_ int, _ time.Duration, err error, _ bool) {
+				if err != nil {
+					select {
+					case sawPanic <- err:
+					default:
+					}
+				}
+			},
+		},
+	}, func(ctx context.Context, attempt int) (int, error) {
+		if attempt == 0 {
+			time.Sleep(50 * time.Millisecond)
+
+			return 7, nil
+		}
+
+		<-ctx.Done() // cancelled when attempt 0 wins
+
+		close(goPanic)
+		panic("shaky loser")
+	})
+	if err != nil {
+		t.Fatalf("hedge = %v", err)
+	}
+
+	<-goPanic
+
+	select {
+	case err := <-sawPanic:
+		var p *traits.Panic
+		if !errors.As(err, &p) {
+			t.Fatalf("losing arm's outcome = %v, want *traits.Panic", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the losing arm's panic was never reported")
 	}
 }

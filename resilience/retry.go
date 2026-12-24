@@ -2,6 +2,8 @@ package resilience
 
 import (
 	"context"
+
+	"github.com/apsis-io/velocity/traits"
 )
 
 // Policy configures Retry.
@@ -41,7 +43,7 @@ type Policy struct {
 func Retry[T any](ctx context.Context, policy Policy, fn func(context.Context) (T, error)) (T, error) {
 	var zero T
 	if ctx == nil {
-		return zero, &PolicyError{Cause: context.Canceled}
+		return zero, &PolicyError{Cause: traits.ErrNilContext}
 	}
 
 	if fn == nil {
