@@ -85,6 +85,50 @@ func scopedMutateAndMark[T, R any](c *cell[T], h *handle, mode mode, mark uint64
 	return res, err
 }
 
+// scopedSnapshot clones the value under a read borrow that lasts exactly as
+// long as the clone. It backs Snapshot: one admission holds the borrow across
+// the clone, so the cell cannot be moved or released out from under it and
+// the label on every failure is the one Snapshot's caller asked for. The
+// checkHandle with OpSnapshot runs beside the admission so a moved or
+// released handle keeps naming Snapshot, while a mode or seal refusal names
+// the borrow every scoped access reports.
+func scopedSnapshot[T any](c *cell[T], h *handle) (T, error) {
+	if c == nil {
+		var zero T
+
+		return zero, &ReleasedError{Operation: OpSnapshot}
+	}
+
+	c.mu.Lock()
+	if err := c.checkHandle(h, OpSnapshot); err != nil {
+		c.mu.Unlock()
+
+		var zero T
+
+		return zero, err
+	}
+
+	clone := c.clone
+	if clone == nil {
+		c.mu.Unlock()
+
+		var zero T
+
+		return zero, &NoCloneError{Operation: OpSnapshot}
+	}
+
+	value := c.value
+
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.endReadLocked(h)
+		c.mu.Unlock()
+	}()
+
+	return clone(value)
+}
+
 // errOnly adapts an error-only callback to the (R, error) shape.
 func errOnly[T any](fn func(T) error) func(T) (struct{}, error) {
 	if fn == nil {

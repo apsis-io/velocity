@@ -136,9 +136,11 @@ func (o *Owner[T]) View[R any](fn func(T) (R, error)) (R, error) {
 //   - If the work needs exclusion, take async.Mutex or async.Semaphore, whose
 //     Acquire waits under a context and can be given up on. Waiting belongs
 //     there rather than here because waiting is a property of the work, not of
-//     the resource, and because this package contains no wait: that absence is
-//     why a borrow here cannot deadlock, and a wait inside a cell is how a
-//     cycle gets one.
+//     the resource. The package's queued forms — MutateAsync, the Span
+//     operations — do wait, but they park outside the cell's critical
+//     section, on a broadcast of the very state change they are waiting for;
+//     a scoped borrow itself never waits, which is why it cannot deadlock,
+//     and a wait inside a cell's admission is how a cycle gets one.
 //   - A caller that wants to retry can, and should say so — wrap the Mutate in
 //     resilience.Retry with ErrConflict as the retryable. Retrying is a policy
 //     decision made in the open rather than one baked into a cell.
@@ -206,29 +208,13 @@ func (o *Owner[T]) WithWriteAndMark(mark uint64, fn func(*T) error) error {
 
 // Snapshot clones the value under a temporary read borrow.
 func (o *Owner[T]) Snapshot() (T, error) {
-	if o == nil || o.c == nil {
+	if o == nil {
 		var zero T
+
 		return zero, &ReleasedError{Operation: OpSnapshot}
 	}
 
-	o.c.mu.Lock()
-	if err := o.c.checkHandle(&o.h, OpSnapshot); err != nil {
-		o.c.mu.Unlock()
-
-		var zero T
-
-		return zero, err
-	}
-
-	clone := o.c.clone
-	o.c.mu.Unlock()
-
-	if clone == nil {
-		var zero T
-		return zero, &NoCloneError{Operation: OpSnapshot}
-	}
-
-	return o.View(clone)
+	return scopedSnapshot(o.c, &o.h)
 }
 
 // Move transfers the cell to a fresh Owner and invalidates this handle.

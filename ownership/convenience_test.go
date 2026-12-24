@@ -328,3 +328,83 @@ func TestDetachSuppressesDrop(t *testing.T) {
 		t.Fatalf("Drop ran after Detach: closed=%d", closer.closed)
 	}
 }
+
+// The zero Owner behaves like a released one, everywhere: the delegating
+// helpers own the c == nil check, so a value-declared Owner — and the
+// idiomatic defer Close after a Move that consumed the handle — return
+// released-shape errors instead of panicking.
+func TestZeroValueOwnerIsUsable(t *testing.T) {
+	var o ownership.Owner[int]
+
+	if _, err := o.View(func(int) (int, error) { return 0, nil }); !errors.Is(err, ownership.ErrReleased) {
+		t.Errorf("View = %v, want ErrReleased", err)
+	}
+
+	if _, err := o.Mutate(func(*int) (int, error) { return 0, nil }); !errors.Is(err, ownership.ErrReleased) {
+		t.Errorf("Mutate = %v, want ErrReleased", err)
+	}
+
+	if _, err := o.MutateAndMark(1, func(*int) (int, error) { return 0, nil }); !errors.Is(err, ownership.ErrReleased) {
+		t.Errorf("MutateAndMark = %v, want ErrReleased", err)
+	}
+
+	if _, err := o.Snapshot(); !errors.Is(err, ownership.ErrReleased) {
+		t.Errorf("Snapshot = %v, want ErrReleased", err)
+	}
+
+	if !o.State().Released {
+		t.Error("State = not released")
+	}
+
+	if o.Ready() != 0 {
+		t.Error("Ready = non-zero")
+	}
+
+	if _, err := o.Borrow(); !errors.Is(err, ownership.ErrReleased) {
+		t.Errorf("Borrow = %v, want ErrReleased", err)
+	}
+
+	if err := o.MarkReady(1); !errors.Is(err, ownership.ErrReleased) {
+		t.Errorf("MarkReady = %v, want ErrReleased", err)
+	}
+
+	if err := o.Close(); err != nil {
+		t.Errorf("Close = %v, want nil", err)
+	}
+}
+
+// Snapshot's single admission keeps every failure naming the operation that
+// asked for it, deterministically — not just when no race intervenes.
+func TestSnapshotErrorsNameTheOperation(t *testing.T) {
+	owner := mustOwner(t, 1)
+
+	if _, err := owner.Snapshot(); !errors.Is(err, ownership.ErrNoClone) {
+		t.Fatalf("Snapshot without a clone = %v, want ErrNoClone", err)
+	}
+
+	cloned := mustOwner(t, 7, ownership.WithClone(func(v int) (int, error) { return v, nil }))
+
+	moved, err := cloned.Move()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	snapErr := func() error {
+		_, err := cloned.Snapshot()
+
+		return err
+	}()
+
+	if !errors.Is(snapErr, ownership.ErrMoved) {
+		t.Fatalf("Snapshot after Move = %v, want ErrMoved", snapErr)
+	}
+
+	var movedErr *ownership.MovedError
+	if !errors.As(snapErr, &movedErr) || movedErr.Operation != ownership.OpSnapshot {
+		t.Fatalf("Snapshot after Move = %v, want operation snapshot", snapErr)
+	}
+
+	if v, err := moved.Snapshot(); err != nil || v != 7 {
+		t.Fatalf("Snapshot on the moved owner = %d, %v", v, err)
+	}
+}
