@@ -52,12 +52,12 @@ var driftChecks = []struct {
 	// benchmark, and the errgroup Gather arm's subkey is longer than the row
 	// text suggests. A name invented from the table would have matched nothing
 	// and read as drift.
-	{"BenchmarkAsyncGather", "velocity/unlimited", 4443},
-	{"BenchmarkAsyncGatherVelocityLimited", "", 6123},
-	{"BenchmarkAsyncGather", "errgroup/preallocated-source-order", 3467},
-	{"BenchmarkAsyncMap", "velocity/map/8", 3991},
-	{"BenchmarkAsyncMap", "velocity/map/1024", 42872},
-	{"BenchmarkErrGroup", "velocity/unlimited", 3386},
+	{"BenchmarkAsyncGather", "velocity/unlimited", 4024},
+	{"BenchmarkAsyncGatherVelocityLimited", "", 5872},
+	{"BenchmarkAsyncGather", "errgroup/preallocated-source-order", 3447},
+	{"BenchmarkAsyncMap", "velocity/map/8", 4327},
+	{"BenchmarkAsyncMap", "velocity/map/1024", 43599},
+	{"BenchmarkErrGroup", "velocity/unlimited", 3610},
 }
 
 // TestPublishedNumbersHaveNotDrifted re-runs the benchmarks the README

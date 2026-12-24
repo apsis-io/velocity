@@ -178,13 +178,16 @@ func BenchmarkIntegrationCacheRefresh(b *testing.B) {
 // The backend takes 5ms; every caller's deadline is 1ms; 32 callers fire
 // against the same small key set so rounds are always shared.
 func BenchmarkIntegrationAbandonment(b *testing.B) {
-	const backendDelay = 5 * time.Millisecond
-	const callerDeadline = time.Millisecond
+	const (
+		backendDelay   = 5 * time.Millisecond
+		callerDeadline = time.Millisecond
+	)
 
 	backend := func() int { time.Sleep(backendDelay); return 42 }
 
 	b.Run("velocity/focus+dedupe", func(b *testing.B) {
 		state := focus.New[string, int]()
+
 		var group dedupe.Group[string, int]
 
 		b.ResetTimer()
@@ -209,6 +212,7 @@ func BenchmarkIntegrationAbandonment(b *testing.B) {
 						return 0, ctx.Err()
 					}
 				})
+
 				cancel()
 
 				if err == nil {
@@ -240,8 +244,11 @@ func BenchmarkIntegrationAbandonment(b *testing.B) {
 
 					return backend(), nil
 				})
+
 				cancel()
+
 				_ = callCtx // a singleflight follower cannot leave: it waits
+
 				state.Store(key, v)
 			}
 		})
@@ -287,6 +294,7 @@ func BenchmarkIntegrationAbandonmentBounded(b *testing.B) {
 
 	b.Run("velocity/focus+dedupe/cooperative", func(b *testing.B) {
 		state := focus.New[string, int]()
+
 		var group dedupe.Group[string, int]
 
 		b.ResetTimer()
@@ -307,6 +315,7 @@ func BenchmarkIntegrationAbandonmentBounded(b *testing.B) {
 						return 0, ctx.Err()
 					}
 				})
+
 				cancel()
 
 				if err == nil {
@@ -336,6 +345,7 @@ func BenchmarkIntegrationAbandonmentBounded(b *testing.B) {
 				i++
 
 				v, _, _ := group.Do(key, func() (any, error) { return backend(), nil })
+
 				delivered.Add(1)
 				state.Store(key, v)
 			}
@@ -416,7 +426,6 @@ func BenchmarkIntegrationAbandonmentBounded(b *testing.B) {
 						return nil, workCtx.Err()
 					}
 				})
-
 				if err == nil {
 					delivered.Add(1)
 					state.Store(key, v)
