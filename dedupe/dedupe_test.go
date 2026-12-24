@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -621,51 +622,64 @@ func TestDoBatchGoexitReportsErrCallbackExit(t *testing.T) {
 // round behind one of them is canceled as nobody's business instead of
 // running to completion with no one waiting for it.
 func TestDoBatchPanicLeavesTheRemainingKeys(t *testing.T) {
-	group, err := dedupe.New[string, int]()
+	// Two foreign rounds, both live and accepting when the batch joins them
+	// as a follower: "boom" panics as soon as the batch has joined it, and
+	// "slow" parks until its round's context ends. The batch's panic out of
+	// wait("boom") must leave "slow"'s seat — the leave is what makes left
+	// catch up to waiting and abandons the round, and the abandon is what
+	// cancels the slow callback nobody is waiting for anymore. The release
+	// of the boom gate rides OnJoin's first follower join: a gate closed on
+	// any of this test's own returns would deadlock against the return it
+	// waits for, which is precisely the wedge the test exists to catch in
+	// DoBatch.
+	var boomReleaseOnce sync.Once
+
+	boomGate := make(chan struct{})
+
+	hooks := dedupe.Hooks[string]{
+		OnJoin: func(_ string, leader bool) {
+			if !leader {
+				boomReleaseOnce.Do(func() { close(boomGate) })
+			}
+		},
+	}
+
+	group, err := dedupe.New[string, int](dedupe.WithHooks[string, int](hooks))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// A foreign round on "boom" whose callback panics; the batch joins it as
-	// a follower and re-panics the panic out of wait — where this test's
-	// recover catches it. The foreign caller's own goroutine re-panics just
-	// the same, so it carries its own guard.
+	slowCanceled := make(chan struct{})
+
+	boomIn := make(chan struct{})
+
 	go func() {
 		defer func() { _ = recover() }()
 
 		_, _ = group.Do(context.Background(), "boom", func(context.Context) (int, error) {
-			time.Sleep(50 * time.Millisecond)
+			close(boomIn) // the round is live and this caller is parked in wait
+			<-boomGate
 			panic("round goes boom")
 		})
 	}()
 
-	time.Sleep(10 * time.Millisecond)
+	slowCallerCtx, slowCallerCancel := context.WithCancel(context.Background())
+	defer slowCallerCancel()
 
-	// A foreign round on "slow" whose caller abandons it: its work only ends
-	// when every waiter has left, so the callback holds the round open until
-	// the test is done — completing on the cancel itself would unregister
-	// the key before the batch ever joined it.
-	slowCanceled := make(chan struct{})
-
-	holdOpen := make(chan struct{})
-
-	defer close(holdOpen)
-
-	foreignCtx, foreignCancel := context.WithCancel(context.Background())
-	defer foreignCancel()
+	slowIn := make(chan struct{})
 
 	go func() {
-		_, _ = group.Do(foreignCtx, "slow", func(ctx context.Context) (int, error) {
+		_, _ = group.Do(slowCallerCtx, "slow", func(ctx context.Context) (int, error) {
+			close(slowIn) // same for the slow round
 			<-ctx.Done()
 			close(slowCanceled)
-			<-holdOpen
 
 			return 0, context.Cause(ctx)
 		})
 	}()
 
-	time.Sleep(10 * time.Millisecond)
-	foreignCancel()
+	<-boomIn
+	<-slowIn
 
 	called := false
 
@@ -680,10 +694,16 @@ func TestDoBatchPanicLeavesTheRemainingKeys(t *testing.T) {
 			return map[string]int{}, nil
 		})
 
+		t.Logf("DEBUG batch returned, boom err=%v called=%v", results["boom"].Err, called) // DEBUG-REMOVE
+
 		if results["boom"].Err == nil {
 			t.Error("the panicking round reported success")
 		}
 	}()
+
+	// The foreign slow caller leaves too: left reaches waiting, the round
+	// abandons, and the abandon is what cancels work nobody waits for.
+	slowCallerCancel()
 
 	select {
 	case <-slowCanceled:
