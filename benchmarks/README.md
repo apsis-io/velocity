@@ -197,15 +197,49 @@ table cannot see, and it inverts the result:
 | velocity `focus` + `dedupe` | **279,894** | 563 | 7 |
 | stdlib `sync.Map` + `singleflight` | 2,624,767 | 365 | 6 |
 
-**velocity is ~9.4x faster here.** The velocity caller abandons its round at
-its deadline — its latency *is* its deadline, its goroutine is back, and the
-round it left keeps working for whoever stays. A singleflight follower
-cannot leave: it blocks until the leader's callback finishes, so its answer
-arrives ~2.6ms late no matter what the caller asked for, deadline or not.
-The throughput table's ~10% premium is the price of this row, and this row
-is why the premium exists. If your callers never have deadlines against slow
-dependencies, take the stdlib stack; if they do, the table above is the
-whole argument.
+**Read the 9.4x as a relationship, not a speed.** The velocity caller's
+latency is `min(backend, deadline)` — hard-capped at the 1ms it asked for.
+The singleflight follower's latency is the backend's tail, full stop — on
+this 5ms backend that is ~2.6ms average, on a 100ms backend it would be two
+orders of magnitude, on a 500ms backend three. The ratio is this bench's
+constants; the structural claim is capped-versus-linear, and that survives
+any constants.
+
+**And before the inevitable "just use `DoChan` plus a `select` on
+`ctx.Done()`": that is exactly the triangle the bounded bench below
+measures.** `x/sync/singleflight` passes no context into the callback, so
+there are three shapes and each gives up one thing:
+
+- `sf.Do` — no follower machinery, but the follower's latency is the
+  backend's tail, unbounded by its deadline.
+- `sf.DoChan` + caller `select` — the follower returns at its deadline, but
+  the underlying call runs to completion regardless: on a bounded backend
+  every abandoned call occupies a slot dead for the full delay.
+- threading a short deadline into the fn — the first impatient caller's
+  expiry kills the call for every patient follower queued behind it.
+
+`velocity`'s coalesced round is cancellable for real: when every caller has
+left, `exec.abandon()` cancels the round and a cooperative callback frees
+the backend at the deadline. The bounded table shows what that is worth
+when the backend is scarce — 8 slots, like a database pool:
+
+| arm (8-slot backend, 1ms caller deadlines, 5ms backend) | caller ns/op | delivered/op |
+|---|---|---|
+| velocity cooperative round | ~277k | 0.00 (everyone left; the work cancels) |
+| `sf.Do` | ~1,293k | ~1.1 — delivers everything, each caller pays 4.7x |
+| `sf.DoChan` + caller `select` | ~280k | ~1.2 — fast give-up, straggler completions only |
+| `sf.DoChan` + leader deadline | ~1,100 | 0.005 — "fastest" because nothing works |
+
+Read `delivered/op` together with the caller cost. `sf.Do` is the only
+stdlib shape that delivers reliably, and it costs 4.7x per caller for it.
+`DoChan` + select returns followers at their deadline but cannot cancel the
+work, so under scarcity the delivered stream thins to stragglers. The
+leader-deadline shape is fast and delivers nothing: one caller's impatience
+is everyone's outage. velocity's zero in this extreme is the semantics
+working — every caller left at 1ms, so the round is cancelled, which is
+also why a workload with *some* patient callers flips this column to one
+while keeping velocity's return times. Choose per workload; the numbers to
+choose with are these.
 
 ## What the numbers mean
 

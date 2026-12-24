@@ -26,6 +26,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -197,9 +198,16 @@ func BenchmarkIntegrationAbandonment(b *testing.B) {
 				callCtx, cancel := context.WithTimeout(context.Background(), callerDeadline)
 
 				v, err := group.Do(callCtx, key, func(ctx context.Context) (int, error) {
-					time.Sleep(backendDelay)
-
-					return backend(), nil
+					// Cooperative: a round abandoned by every caller has
+					// its exec context cancelled, so this exits at the
+					// deadline and frees the backend slot instead of
+					// occupying it dead.
+					select {
+					case <-time.After(backendDelay):
+						return backend(), nil
+					case <-ctx.Done():
+						return 0, ctx.Err()
+					}
 				})
 				cancel()
 
@@ -237,5 +245,189 @@ func BenchmarkIntegrationAbandonment(b *testing.B) {
 				state.Store(key, v)
 			}
 		})
+	})
+}
+
+// BenchmarkIntegrationAbandonmentBounded is the rebuttal arm: the same
+// abandonment workload with the backend behind an 8-slot pool, like a real
+// database. Nothing above changed except scarcity. The stdlib arms cannot
+// cancel a singleflight call — the fn takes no context — so abandoned calls
+// occupy slots dead for the full backend delay, and the pool clogs. The
+// velocity arm's cooperative callback exits when its round is abandoned,
+// freeing the slot at the caller's deadline.
+//
+// It also exposes the DoChan triangle. DoChan plus a select on the caller's
+// context fixes the follower's latency (it returns at the deadline, like
+// velocity) but the underlying call still runs detached and still clogs.
+// Threading a short deadline into the fn instead — the "cancel the work for
+// real" shape — lets the first impatient caller kill the call for every
+// patient follower behind it.
+func BenchmarkIntegrationAbandonmentBounded(b *testing.B) {
+	const (
+		backendDelay   = 5 * time.Millisecond
+		callerDeadline = time.Millisecond
+		poolSlots      = 8
+	)
+
+	slots := make(chan struct{}, poolSlots)
+
+	backend := func() int {
+		slots <- struct{}{}
+		defer func() { <-slots }()
+
+		time.Sleep(backendDelay)
+
+		return 42
+	}
+
+	var (
+		delivered atomic.Int64
+		abandoned atomic.Int64
+	)
+
+	b.Run("velocity/focus+dedupe/cooperative", func(b *testing.B) {
+		state := focus.New[string, int]()
+		var group dedupe.Group[string, int]
+
+		b.ResetTimer()
+		b.RunParallel(func(pb *testing.PB) {
+			i := 0
+
+			for pb.Next() {
+				key := integrationKeysPool[i%integrationKeys]
+				i++
+
+				callCtx, cancel := context.WithTimeout(context.Background(), callerDeadline)
+
+				v, err := group.Do(callCtx, key, func(ctx context.Context) (int, error) {
+					select {
+					case <-time.After(backendDelay):
+						return backend(), nil
+					case <-ctx.Done():
+						return 0, ctx.Err()
+					}
+				})
+				cancel()
+
+				if err == nil {
+					delivered.Add(1)
+					state.Set(key, v)
+				} else {
+					abandoned.Add(1)
+				}
+			}
+		})
+
+		b.ReportMetric(float64(delivered.Load())/float64(b.N), "delivered/op")
+	})
+
+	b.Run("stdlib/syncmap+singleflight/do", func(b *testing.B) {
+		var (
+			state sync.Map
+			group singleflight.Group
+		)
+
+		b.ResetTimer()
+		b.RunParallel(func(pb *testing.PB) {
+			i := 0
+
+			for pb.Next() {
+				key := integrationKeysPool[i%integrationKeys]
+				i++
+
+				v, _, _ := group.Do(key, func() (any, error) { return backend(), nil })
+				delivered.Add(1)
+				state.Store(key, v)
+			}
+		})
+
+		b.ReportMetric(float64(delivered.Load())/float64(b.N), "delivered/op")
+	})
+
+	b.Run("stdlib/syncmap+singleflight/dochan-select", func(b *testing.B) {
+		var (
+			state sync.Map
+			group singleflight.Group
+		)
+
+		b.ResetTimer()
+		b.RunParallel(func(pb *testing.PB) {
+			i := 0
+
+			for pb.Next() {
+				key := integrationKeysPool[i%integrationKeys]
+				i++
+
+				callCtx, cancel := context.WithTimeout(context.Background(), callerDeadline)
+
+				ch := group.DoChan(key, func() (any, error) { return backend(), nil })
+
+				select {
+				case r := <-ch:
+					delivered.Add(1)
+					state.Store(key, r.Val)
+				case <-callCtx.Done():
+					abandoned.Add(1) // the follower is free; the slot is not
+				}
+
+				cancel()
+			}
+		})
+
+		b.ReportMetric(float64(delivered.Load())/float64(b.N), "delivered/op")
+	})
+
+	b.Run("stdlib/singleflight/leader-ctx", func(b *testing.B) {
+		var (
+			state sync.Map
+			group singleflight.Group
+		)
+
+		// The "cancel the work for real" shape: the round's fn runs under
+		// the first caller's deadline. When it expires, the call dies for
+		// every patient follower queued behind it.
+		var leaderCtx context.Context
+
+		var leaderMu sync.Mutex
+
+		b.ResetTimer()
+		b.RunParallel(func(pb *testing.PB) {
+			i := 0
+
+			for pb.Next() {
+				key := integrationKeysPool[i%integrationKeys]
+				i++
+
+				callCtx, cancel := context.WithTimeout(context.Background(), callerDeadline)
+
+				leaderMu.Lock()
+				if leaderCtx == nil {
+					leaderCtx = callCtx
+				}
+
+				workCtx := leaderCtx
+				leaderMu.Unlock()
+
+				v, err, _ := group.Do(key, func() (any, error) {
+					select {
+					case <-time.After(backendDelay):
+						return backend(), nil
+					case <-workCtx.Done():
+						return nil, workCtx.Err()
+					}
+				})
+
+				if err == nil {
+					delivered.Add(1)
+					state.Store(key, v)
+				} else {
+					abandoned.Add(1)
+				}
+
+				cancel()
+			}
+		})
+
+		b.ReportMetric(float64(delivered.Load())/float64(b.N), "delivered/op")
 	})
 }
