@@ -29,7 +29,7 @@ AI/agent-oriented API reference, see [`for_llm.md`](for_llm.md).
 | bounded reusable connections, buffers, or handles with `Stats()` | [`pool`](#pool) |
 | bounded fan-out, `ErrGroup`, `Map`, `Gather`, `Queue`, cancellable locks | [`async`](#async) |
 | request coalescing / singleflight (single, batch, or shared owned results) | [`dedupe`](#dedupe) |
-| concurrent string-keyed table of plain values / TTL cache | [`focus`](#focus) |
+| concurrent comparable-keyed table of plain values / TTL cache | [`focus`](#focus) |
 | lightweight spans + Prometheus-style metrics, zero deps, no globals | [`xray`](#xray) |
 | retry, polling (`RetryUntil`), circuit breaker, or tail-latency hedging | [`resilience`](#resilience) |
 | low-level timed/context locks, named locks, semaphores, `ControlWaitGroup` | [`nexty`](#nexty) |
@@ -267,13 +267,14 @@ report, err := g.Do(ctx, "report-42", func(ctx context.Context) (Report, error) 
 
 ## focus
 
-Concurrent string-keyed table of **plain values** over `xsync.Map`, with a TTL
-sibling (`Memory` — lazy expiry, no sweeper goroutine). For values with a
-`Drop` or `Close`, use `ownership.ShardMap` instead: overwriting or deleting
-here discards the old value silently.
+Concurrent table of **plain values** keyed by any comparable type (ints ride
+`xsync`'s detected-int hash path), over `xsync.Map`, with a TTL sibling
+(`Memory` — lazy expiry, no sweeper goroutine). For values with a `Drop` or
+`Close`, use `ownership.ShardMap` instead: overwriting or deleting here
+discards the old value silently.
 
 ```go
-tab := focus.NewWithCap[*Route](1024) // presized; focus.New also works
+tab := focus.NewWithCap[string, *Route](1024) // presized; focus.New also works
 tab.Set("/a", route)
 
 if old, removed := tab.Mutate("/a", func(cur *Route, ok bool) (*Route, bool) {

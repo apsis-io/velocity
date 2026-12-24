@@ -9,7 +9,7 @@ func fixedClock(t time.Time) func() time.Time { return func() time.Time { return
 
 func TestMemory_EntrySurvivesUntilItsDeadline(t *testing.T) {
 	base := time.Unix(1_000_000, 0)
-	m := NewMemory[string](time.Minute)
+	m := NewMemory[string, string](time.Minute)
 	m.SetClock(fixedClock(base))
 	m.Set("k", "v")
 
@@ -22,7 +22,7 @@ func TestMemory_EntrySurvivesUntilItsDeadline(t *testing.T) {
 
 func TestMemory_EntryIsGoneAfterItsDeadline(t *testing.T) {
 	base := time.Unix(1_000_000, 0)
-	m := NewMemory[string](time.Minute)
+	m := NewMemory[string, string](time.Minute)
 	m.SetClock(fixedClock(base))
 	m.Set("k", "v")
 
@@ -35,7 +35,7 @@ func TestMemory_EntryIsGoneAfterItsDeadline(t *testing.T) {
 
 func TestMemory_ExpiredEntryIsDeletedOnRead(t *testing.T) {
 	base := time.Unix(1_000_000, 0)
-	m := NewMemory[string](time.Minute)
+	m := NewMemory[string, string](time.Minute)
 	m.SetClock(fixedClock(base))
 	m.Set("k", "v")
 
@@ -51,7 +51,7 @@ func TestMemory_ExpiredEntryIsDeletedOnRead(t *testing.T) {
 
 func TestMemory_LenCountsOnlyLiveEntries(t *testing.T) {
 	base := time.Unix(1_000_000, 0)
-	m := NewMemory[int](time.Minute)
+	m := NewMemory[string, int](time.Minute)
 	m.SetClock(fixedClock(base))
 	m.Set("old", 1)
 
@@ -65,7 +65,7 @@ func TestMemory_LenCountsOnlyLiveEntries(t *testing.T) {
 
 func TestMemory_ZeroTTLNeverExpires(t *testing.T) {
 	base := time.Unix(1_000_000, 0)
-	m := NewMemory[string](0)
+	m := NewMemory[string, string](0)
 	m.SetClock(fixedClock(base))
 	m.Set("k", "v")
 
@@ -78,7 +78,7 @@ func TestMemory_ZeroTTLNeverExpires(t *testing.T) {
 
 func TestMemory_RangeSkipsExpired(t *testing.T) {
 	base := time.Unix(1_000_000, 0)
-	m := NewMemory[int](time.Minute)
+	m := NewMemory[string, int](time.Minute)
 	m.SetClock(fixedClock(base))
 	m.Set("old", 1)
 	m.SetClock(fixedClock(base.Add(90 * time.Second)))

@@ -11,7 +11,7 @@ import (
 )
 
 func TestFocus_SetGetDeleteTakeLen(t *testing.T) {
-	f := focus.New[int]()
+	f := focus.New[string, int]()
 	if _, ok := f.Get("missing"); ok {
 		t.Fatal("Get on empty returned ok=true")
 	}
@@ -44,7 +44,7 @@ func TestFocus_SetGetDeleteTakeLen(t *testing.T) {
 }
 
 func TestFocus_UpdateAtomic(t *testing.T) {
-	f := focus.New[int]()
+	f := focus.New[string, int]()
 
 	const goroutines, perG = 16, 500
 
@@ -67,7 +67,7 @@ func TestFocus_UpdateAtomic(t *testing.T) {
 }
 
 func TestFocus_UpdateReportsLoaded(t *testing.T) {
-	f := focus.New[int]()
+	f := focus.New[string, int]()
 
 	var firstOK, secondOK bool
 
@@ -93,7 +93,7 @@ func TestFocus_UpdateReportsLoaded(t *testing.T) {
 }
 
 func TestFocus_Range(t *testing.T) {
-	f := focus.New[string]()
+	f := focus.New[string, string]()
 	for i := range 10 {
 		f.Set(fmt.Sprintf("k%d", i), "v")
 	}
@@ -108,7 +108,7 @@ func TestFocus_Range(t *testing.T) {
 }
 
 func TestFocus_UpdateAppendSliceNoDrop(t *testing.T) {
-	f := focus.New[[]int]()
+	f := focus.New[string, []int]()
 
 	for i := range 8 {
 		n := i
@@ -131,7 +131,7 @@ func TestFocus_UpdateAppendSliceNoDrop(t *testing.T) {
 func TestFocus_UpdateNoopReStoresStable(t *testing.T) {
 	type bag map[string]int
 
-	f := focus.New[bag]()
+	f := focus.New[string, bag]()
 	f.Set("k", bag{"n": 1})
 
 	got := f.Update("k", func(cur bag, _ bool) bag {
@@ -147,7 +147,7 @@ func TestFocus_UpdateNoopReStoresStable(t *testing.T) {
 }
 
 func TestFocus_UpdateConcurrentAppendsNoDrop(t *testing.T) {
-	f := focus.New[[]int]()
+	f := focus.New[string, []int]()
 
 	const G, P = 16, 50
 
@@ -173,7 +173,7 @@ func TestFocus_UpdateConcurrentAppendsNoDrop(t *testing.T) {
 }
 
 func TestFocus_Mutate(t *testing.T) {
-	f := focus.New[map[string]bool]()
+	f := focus.New[string, map[string]bool]()
 	f.Set("k", map[string]bool{"a": true, "b": true})
 
 	f.Mutate("k", func(_ map[string]bool, ok bool) (map[string]bool, bool) {
@@ -216,7 +216,7 @@ func TestFocus_Mutate(t *testing.T) {
 // Mutate hands the removed value back, so an eviction can release a resource
 // after the bucket lock is gone instead of inside fn.
 func TestFocus_MutateReturnsRemovedValue(t *testing.T) {
-	f := focus.New[[]int]()
+	f := focus.New[string, []int]()
 	f.Set("k", []int{1})
 
 	got, ok := f.Mutate("k", func(cur []int, _ bool) ([]int, bool) { return append(cur, 2), true })
@@ -245,7 +245,7 @@ func TestFocus_MutateReturnsRemovedValue(t *testing.T) {
 
 // All is the range-over-func form of Range: break and return stop it.
 func TestFocus_AllStopsOnBreak(t *testing.T) {
-	f := focus.New[int]()
+	f := focus.New[string, int]()
 
 	for i := range 10 {
 		f.Set(fmt.Sprintf("k%d", i), i)
@@ -277,7 +277,7 @@ func TestFocus_AllStopsOnBreak(t *testing.T) {
 }
 
 func TestFocus_ClearAndNewWithCap(t *testing.T) {
-	f := focus.NewWithCap[int](1024)
+	f := focus.NewWithCap[string, int](1024)
 
 	for i := range 100 {
 		f.Set(fmt.Sprintf("k%d", i), i)
@@ -301,7 +301,7 @@ func TestFocus_ClearAndNewWithCap(t *testing.T) {
 }
 
 func TestMemory_AllClearAndCap(t *testing.T) {
-	m := focus.NewMemoryWithCap[int](time.Hour, 64)
+	m := focus.NewMemoryWithCap[string, int](time.Hour, 64)
 
 	for i := range 5 {
 		m.Set(fmt.Sprintf("k%d", i), i)
@@ -333,5 +333,34 @@ func TestMemory_AllClearAndCap(t *testing.T) {
 
 	if m.Len() != 0 {
 		t.Fatalf("Len after Clear = %d, want 0", m.Len())
+	}
+}
+
+// Keys are any comparable type: ints ride xsync's detected-int hash path,
+// and struct keys hash through maphash with value equality. The package was
+// promoted string-keyed from an internal ancestor; this pins the widening.
+func TestFocusNonStringKeys(t *testing.T) {
+	f := focus.New[int, string]()
+	f.Set(7, "seven")
+
+	if v, ok := f.Get(7); !ok || v != "seven" {
+		t.Fatalf("int key Get = %q,%v", v, ok)
+	}
+
+	type route struct{ Host, Path string }
+
+	tab := focus.New[route, int]()
+	tab.Set(route{"example.com", "/a"}, 1)
+
+	if v, ok := tab.Get(route{"example.com", "/a"}); !ok || v != 1 {
+		t.Fatalf("struct key Get = %d,%v, want 1,true", v, ok)
+	}
+
+	if _, ok := tab.Get(route{"example.com", "/b"}); ok {
+		t.Fatal("a value-equal but distinct struct key matched")
+	}
+
+	if old, loaded := tab.Swap(route{"example.com", "/a"}, 2); !loaded || old != 1 {
+		t.Fatalf("struct-key Swap = %d,%v", old, loaded)
 	}
 }

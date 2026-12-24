@@ -40,7 +40,7 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 9. **`resilience` bounds**: `MaxAttempts: 0` requires a `ctx` deadline; otherwise returns `ErrInvalidPolicy` wrapping `ErrNoBound`. All give-ups wrap `ErrGaveUp` via `*RetryError`.
 10. **`failsafeown` hedges**: identify arms via `e.IsHedge()`, **never** `e.Hedges() > 0`. Always configure `CancelIf(func(_ *ownership.Owner[T], err error) bool { return err == nil })` so a fast-failing arm does not cancel a slower succeeding arm.
 11. **`OwnSpan*` cannot `Detach()`**: `Detach()` returns `ErrSpanDetach`; release the owner to release underlying cell borrows.
-12. **`focus` holds plain values only**: overwriting via `Set`/`Swap`/`GetOrSet` or deleting via `Delete` discards the old value silently — parking a `Drop`/`Close`-bearing resource there leaks it. Take resources out with `Take`/`Swap` or the value `Mutate` hands back, and release **after** the call returns (the bucket lock spans `fn`). For lifecycle-bearing values, use `ownership.ShardMap` instead.
+12. **`focus` holds plain values only** (comparable keys): overwriting via `Set`/`Swap`/`GetOrSet` or deleting via `Delete` discards the old value silently — parking a `Drop`/`Close`-bearing resource there leaks it. Take resources out with `Take`/`Swap` or the value `Mutate` hands back, and release **after** the call returns (the bucket lock spans `fn`). For lifecycle-bearing values, use `ownership.ShardMap` instead.
 
 ---
 
@@ -53,7 +53,7 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 | Read-only published value (enforced by type) | `ownership.NewFrozen` / `Owner.Freeze` (pair `Frozen[mem.RO]` for bytes) |
 | Reference-counted shared mutable/readable value | `ownership.NewShared` / `Owner.IntoShared` |
 | Coordinated multi-cell locking / staged pipeline | `ownership.Shards`, `ShardMap`, `NewSpan`, `OwnSpan*` |
-| Concurrent string-keyed table of **plain values** / TTL cache (no lifecycle) | `focus.Focus[V]`, `focus.Memory[V]` — **not** for Drop-bearing resources (Invariant 12) |
+| Concurrent comparable-keyed table of **plain values** / TTL cache (no lifecycle) | `focus.Focus[K, V]`, `focus.Memory[K, V]` — **not** for Drop-bearing resources (Invariant 12) |
 | Lightweight spans + Prometheus-style metrics (no deps, no global state) | `xray.Tracer`, `xray.Registry`, `xray.RingSink` |
 | Bounded reusable pool (conns, buffers) | `pool.New` + `pool.Use` / `Get` |
 | Bounded parallel map/foreach/gather/race | `async.New(async.Limited(n))` (`Map`, `ForEach`, `ForEachFuncs`, `Gather`, `Race`, `FirstSuccess`, `ErrGroup`) |
@@ -169,14 +169,14 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 
 ### `focus`
 
-Concurrent string-keyed table of **plain values** over `xsync.Map` (see Invariant 12 for the lifecycle rule).
+Concurrent table of **plain values** keyed by any comparable type, over `xsync.Map` (see Invariant 12 for the lifecycle rule).
 
-- `focus.New[V]()`, `focus.NewWithCap[V](sizeHint int)` — presized table.
-- `Get(key) (V, bool)`, `Set(key, v)`, `Delete(key)`, `Take(key) (V, bool)`, `Swap(key, v) (prev V, loaded bool)`, `GetOrSet(key, v) (actual V, loaded bool)`.
-- `Update(key, fn func(cur V, ok bool) V) V` — unconditional store (no identity short-circuit; in-place appends are never dropped).
-- `Mutate(key, fn func(cur V, ok bool) (V, bool)) (actual V, ok bool)` — `fn` returns `(newValue, keep)`; `keep=false` deletes. Returns the value now in the map, or **the removed previous value** when `fn` deleted one (`ok=false`) — release Drop-bearing resources from that value *after* `Mutate` returns, never inside `fn`.
-- `Range(fn func(key string, v V))` / `All() iter.Seq2[string, V]` (break/return stop it) / `Clear()` / `Len() int`.
-- `focus.Memory[V]`: same shape plus TTL — `NewMemory[V](ttl)`, `NewMemoryWithCap[V](ttl, sizeHint)`, `Set` starts the TTL, expired entries are deleted on `Get` and skipped by `Range`/`All` (lazy expiry, no sweeper), `SetClock(func() time.Time)` for tests.
+- `focus.New[K, V]()`, `focus.NewWithCap[K, V](sizeHint int)` — presized table.
+- `Get(key K) (V, bool)`, `Set(key K, v V)`, `Delete(key K)`, `Take(key K) (V, bool)`, `Swap(key K, v V) (prev V, loaded bool)`, `GetOrSet(key K, v V) (actual V, loaded bool)`.
+- `Update(key K, fn func(cur V, ok bool) V) V` — unconditional store (no identity short-circuit; in-place appends are never dropped).
+- `Mutate(key K, fn func(cur V, ok bool) (V, bool)) (actual V, ok bool)` — `fn` returns `(newValue, keep)`; `keep=false` deletes. Returns the value now in the map, or **the removed previous value** when `fn` deleted one (`ok=false`) — release Drop-bearing resources from that value *after* `Mutate` returns, never inside `fn`.
+- `Range(fn func(key K, v V))` / `All() iter.Seq2[K, V]` (break/return stop it) / `Clear()` / `Len() int`.
+- `focus.Memory[K, V]`: same shape plus TTL — `NewMemory[K, V](ttl)`, `NewMemoryWithCap[K, V](ttl, sizeHint)`, `Set` starts the TTL, expired entries are deleted on `Get` and skipped by `Range`/`All` (lazy expiry, no sweeper), `SetClock(func() time.Time)` for tests.
 
 ### `xray`
 

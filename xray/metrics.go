@@ -101,15 +101,15 @@ func WithNamespace(ns string) RegistryOption {
 // no init-time registration.
 type Registry struct {
 	namespace  string
-	families   *focus.Focus[metricFamily]
-	collectors *focus.Focus[Collector]
+	families   *focus.Focus[string, metricFamily]
+	collectors *focus.Focus[string, Collector]
 }
 
 // NewRegistry creates an empty Registry.
 func NewRegistry(opts ...RegistryOption) *Registry {
 	r := &Registry{
-		families:   focus.New[metricFamily](),
-		collectors: focus.New[Collector](),
+		families:   focus.New[string, metricFamily](),
+		collectors: focus.New[string, Collector](),
 	}
 
 	for _, opt := range opts {
@@ -198,7 +198,7 @@ type CounterVec struct {
 	mName      string
 	mHelp      string
 	labelNames []string
-	series     *focus.Focus[*Counter]
+	series     *focus.Focus[string, *Counter]
 }
 
 func (v *CounterVec) name() string     { return v.mName }
@@ -236,7 +236,7 @@ func (r *Registry) CounterVec(name, help string, labelNames ...string) *CounterV
 		mName:      fn,
 		mHelp:      help,
 		labelNames: slices.Clone(labelNames),
-		series:     focus.New[*Counter](),
+		series:     focus.New[string, *Counter](),
 	}
 	actual, _ := r.families.GetOrSet(fn, fam)
 
@@ -337,7 +337,7 @@ type GaugeVec struct {
 	mName      string
 	mHelp      string
 	labelNames []string
-	series     *focus.Focus[*Gauge]
+	series     *focus.Focus[string, *Gauge]
 }
 
 func (v *GaugeVec) name() string     { return v.mName }
@@ -375,7 +375,7 @@ func (r *Registry) GaugeVec(name, help string, labelNames ...string) *GaugeVec {
 		mName:      fn,
 		mHelp:      help,
 		labelNames: slices.Clone(labelNames),
-		series:     focus.New[*Gauge](),
+		series:     focus.New[string, *Gauge](),
 	}
 	actual, _ := r.families.GetOrSet(fn, fam)
 
@@ -489,7 +489,7 @@ type HistogramVec struct {
 	mHelp      string
 	labelNames []string
 	bounds     []float64
-	series     *focus.Focus[*Histogram]
+	series     *focus.Focus[string, *Histogram]
 }
 
 func (v *HistogramVec) name() string     { return v.mName }
@@ -531,7 +531,7 @@ func (r *Registry) HistogramVec(name, help string, bounds []float64, labelNames 
 		mHelp:      help,
 		labelNames: slices.Clone(labelNames),
 		bounds:     b,
-		series:     focus.New[*Histogram](),
+		series:     focus.New[string, *Histogram](),
 	}
 	actual, _ := r.families.GetOrSet(fn, fam)
 
