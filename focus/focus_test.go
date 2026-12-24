@@ -2,7 +2,9 @@ package focus_test
 
 import (
 	"fmt"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/apsis-io/velocity/async"
 	"github.com/apsis-io/velocity/focus"
@@ -208,5 +210,128 @@ func TestFocus_Mutate(t *testing.T) {
 
 	if _, ok := f.Get("absent"); ok {
 		t.Error("keep=false on an absent key must stay absent")
+	}
+}
+
+// Mutate hands the removed value back, so an eviction can release a resource
+// after the bucket lock is gone instead of inside fn.
+func TestFocus_MutateReturnsRemovedValue(t *testing.T) {
+	f := focus.New[[]int]()
+	f.Set("k", []int{1})
+
+	got, ok := f.Mutate("k", func(cur []int, _ bool) ([]int, bool) { return append(cur, 2), true })
+	if !ok || !slices.Equal(got, []int{1, 2}) {
+		t.Fatalf("keep=true returned %v ok=%v, want [1 2] true", got, ok)
+	}
+
+	if v, _ := f.Get("k"); !slices.Equal(v, []int{1, 2}) {
+		t.Fatalf("stored value = %v, want [1 2]", v)
+	}
+
+	old, ok := f.Mutate("k", func([]int, bool) ([]int, bool) { return nil, false })
+	if ok || !slices.Equal(old, []int{1, 2}) {
+		t.Fatalf("delete returned %v ok=%v, want removed [1 2] false", old, ok)
+	}
+
+	if _, still := f.Get("k"); still {
+		t.Fatal("delete did not remove the key")
+	}
+
+	old, ok = f.Mutate("absent", func(cur []int, _ bool) ([]int, bool) { return cur, false })
+	if ok || old != nil {
+		t.Fatalf("delete of an absent key returned %v ok=%v, want nil false", old, ok)
+	}
+}
+
+// All is the range-over-func form of Range: break and return stop it.
+func TestFocus_AllStopsOnBreak(t *testing.T) {
+	f := focus.New[int]()
+
+	for i := range 10 {
+		f.Set(fmt.Sprintf("k%d", i), i)
+	}
+
+	// Iteration order is hash-dependent, so break unconditionally on the
+	// first entry and count.
+	visited := 0
+
+	for range f.All() {
+		visited++
+
+		break
+	}
+
+	if visited != 1 {
+		t.Fatalf("All visited %d entries after break, want 1", visited)
+	}
+
+	total := 0
+
+	for _, v := range f.All() {
+		total += v
+	}
+
+	if total != 45 {
+		t.Fatalf("full walk summed %d, want 45", total)
+	}
+}
+
+func TestFocus_ClearAndNewWithCap(t *testing.T) {
+	f := focus.NewWithCap[int](1024)
+
+	for i := range 100 {
+		f.Set(fmt.Sprintf("k%d", i), i)
+	}
+
+	if f.Len() != 100 {
+		t.Fatalf("Len = %d, want 100", f.Len())
+	}
+
+	f.Clear()
+
+	if f.Len() != 0 {
+		t.Fatalf("Len after Clear = %d, want 0", f.Len())
+	}
+
+	f.Set("a", 1)
+
+	if v, ok := f.Get("a"); !ok || v != 1 {
+		t.Fatalf("Get after Clear = %d,%v, want 1,true", v, ok)
+	}
+}
+
+func TestMemory_AllClearAndCap(t *testing.T) {
+	m := focus.NewMemoryWithCap[int](time.Hour, 64)
+
+	for i := range 5 {
+		m.Set(fmt.Sprintf("k%d", i), i)
+	}
+
+	total := 0
+
+	for _, v := range m.All() {
+		total += v
+	}
+
+	if total != 10 {
+		t.Fatalf("All summed %d, want 10", total)
+	}
+
+	m.SetClock(func() time.Time { return time.Now().Add(2 * time.Hour) })
+
+	visited := 0
+
+	for range m.All() {
+		visited++
+	}
+
+	if visited != 0 {
+		t.Fatalf("All visited %d live entries after expiry, want 0", visited)
+	}
+
+	m.Clear()
+
+	if m.Len() != 0 {
+		t.Fatalf("Len after Clear = %d, want 0", m.Len())
 	}
 }

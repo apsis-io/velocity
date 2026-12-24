@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -33,6 +34,30 @@ func (id TraceID) IsValid() bool { return id != TraceID{} }
 // String returns the 32-char lowercase hex representation.
 func (id TraceID) String() string { return hex.EncodeToString(id[:]) }
 
+// AppendText appends the 32-char lowercase hex representation, implementing
+// encoding.TextAppender.
+func (id TraceID) AppendText(dst []byte) ([]byte, error) {
+	return hex.AppendEncode(dst, id[:]), nil
+}
+
+// MarshalText returns the 32-char lowercase hex representation. Without it,
+// encoding/json would render the fixed-size array as a JSON array of decimal
+// byte values; with it, a TraceID marshals as a W3C hex string.
+func (id TraceID) MarshalText() ([]byte, error) {
+	dst := make([]byte, 0, 32)
+
+	return id.AppendText(dst)
+}
+
+// UnmarshalText parses the 32-char lowercase hex representation.
+func (id *TraceID) UnmarshalText(text []byte) error {
+	if len(text) != 32 || !decodeLowerHex(id[:], string(text)) {
+		return fmt.Errorf("xray: invalid TraceID %q", text)
+	}
+
+	return nil
+}
+
 // SpanID is a 64-bit W3C span identifier.
 type SpanID [8]byte
 
@@ -41,6 +66,28 @@ func (id SpanID) IsValid() bool { return id != SpanID{} }
 
 // String returns the 16-char lowercase hex representation.
 func (id SpanID) String() string { return hex.EncodeToString(id[:]) }
+
+// AppendText appends the 16-char lowercase hex representation, implementing
+// encoding.TextAppender.
+func (id SpanID) AppendText(dst []byte) ([]byte, error) {
+	return hex.AppendEncode(dst, id[:]), nil
+}
+
+// MarshalText returns the 16-char lowercase hex representation (see TraceID).
+func (id SpanID) MarshalText() ([]byte, error) {
+	dst := make([]byte, 0, 16)
+
+	return id.AppendText(dst)
+}
+
+// UnmarshalText parses the 16-char lowercase hex representation.
+func (id *SpanID) UnmarshalText(text []byte) error {
+	if len(text) != 16 || !decodeLowerHex(id[:], string(text)) {
+		return fmt.Errorf("xray: invalid SpanID %q", text)
+	}
+
+	return nil
+}
 
 // SpanContext carries trace correlation identifiers across goroutines and RPCs.
 type SpanContext struct {
@@ -60,8 +107,16 @@ func (sc SpanContext) IsSampled() bool {
 }
 
 // TraceParent formats sc as a W3C traceparent header value:
-// "00-<trace-id>-<span-id>-<flags>".
+// "00-<trace-id>-<span-id>-<flags>". An invalid sc returns "", so a value
+// piped straight into gRPC metadata or a Kafka header never carries an
+// all-zeros header that every downstream would have to reject.
 func (sc SpanContext) TraceParent() string {
+	if !sc.IsValid() {
+		return ""
+	}
+
+	const digits = "0123456789abcdef"
+
 	var buf [55]byte
 
 	buf[0] = '0'
@@ -71,12 +126,15 @@ func (sc SpanContext) TraceParent() string {
 	buf[35] = '-'
 	hex.Encode(buf[36:52], sc.SpanID[:])
 	buf[52] = '-'
-	hex.Encode(buf[53:55], []byte{byte(sc.Flags)})
+	buf[53] = digits[sc.Flags>>4]
+	buf[54] = digits[sc.Flags&0x0f]
 
 	return string(buf[:])
 }
 
-// ParseTraceParent parses a W3C traceparent header value (version 00).
+// ParseTraceParent parses a W3C traceparent header value (version 00). Hex is
+// required to be lowercase — encoding/hex would also accept uppercase, which
+// the W3C conformance suite rejects.
 func ParseTraceParent(header string) (SpanContext, bool) {
 	s := strings.TrimSpace(header)
 	if len(s) != 55 || s[2] != '-' || s[35] != '-' || s[52] != '-' {
@@ -89,16 +147,16 @@ func ParseTraceParent(header string) (SpanContext, bool) {
 
 	var sc SpanContext
 
-	if _, err := hex.Decode(sc.TraceID[:], []byte(s[3:35])); err != nil {
+	if !decodeLowerHex(sc.TraceID[:], s[3:35]) {
 		return SpanContext{}, false
 	}
 
-	if _, err := hex.Decode(sc.SpanID[:], []byte(s[36:52])); err != nil {
+	if !decodeLowerHex(sc.SpanID[:], s[36:52]) {
 		return SpanContext{}, false
 	}
 
 	var flags [1]byte
-	if _, err := hex.Decode(flags[:], []byte(s[53:55])); err != nil {
+	if !decodeLowerHex(flags[:], s[53:55]) {
 		return SpanContext{}, false
 	}
 
@@ -108,6 +166,44 @@ func ParseTraceParent(header string) (SpanContext, bool) {
 	}
 
 	return sc, true
+}
+
+// decodeLowerHex decodes src as strictly lowercase hex into dst, reporting
+// success. hex.Decode would accept uppercase digits, which the W3C Trace
+// Context spec forbids in a traceparent header, and taking the bytes as a
+// string walk keeps the []byte(s[...]) conversions off the escape analysis
+// path. The ID fields decode through it, so no allocation happens here.
+func decodeLowerHex(dst []byte, src string) bool {
+	if len(src) != 2*len(dst) {
+		return false
+	}
+
+	for i := range dst {
+		hi := fromLowerHexNibble(src[2*i])
+		if hi < 0 {
+			return false
+		}
+
+		lo := fromLowerHexNibble(src[2*i+1])
+		if lo < 0 {
+			return false
+		}
+
+		dst[i] = byte(hi)<<4 | byte(lo)
+	}
+
+	return true
+}
+
+func fromLowerHexNibble(c byte) int {
+	switch {
+	case c >= '0' && c <= '9':
+		return int(c - '0')
+	case c >= 'a' && c <= 'f':
+		return int(c-'a') + 10
+	default:
+		return -1
+	}
 }
 
 // InjectTraceParent writes sc into h as a W3C traceparent header.
@@ -209,9 +305,11 @@ func Duration(key string, val time.Duration) Attr { return Attr{Key: key, Value:
 
 // SpanRecord is an immutable completed span emitted to a Sink.
 type SpanRecord struct {
-	TraceID      TraceID       `json:"traceId"`
-	SpanID       SpanID        `json:"spanId"`
-	ParentSpanID SpanID        `json:"parentSpanId,omitempty"`
+	TraceID TraceID `json:"traceId"`
+	SpanID  SpanID  `json:"spanId"`
+	// omitzero, not omitempty: omitempty never fires on a fixed-size array, so
+	// omitempty would emit an all-zero parentSpanId on every root span.
+	ParentSpanID SpanID        `json:"parentSpanId,omitzero"`
 	Name         string        `json:"name"`
 	Start        time.Time     `json:"start"`
 	Duration     time.Duration `json:"duration"`
@@ -364,7 +462,21 @@ func NewTracer(opts ...TracerOption) *Tracer {
 
 // Start begins a span linked to any SpanContext already in ctx. When t is nil
 // or disabled, it returns ctx unchanged and a nil *Span with zero allocations.
+//
+// A nil ctx is rejected in every mode — enabled and disabled alike — with a
+// panic carrying the package name, so a call site that passes nil cannot pass
+// unit tests with tracing off and panic in production with tracing on.
+//
+// The flags of a valid parent are inherited, so an upstream unsampled
+// decision (-00) propagates downstream rather than being overridden with a
+// forced sample that would re-open the tap for every service below. A fresh
+// root defaults to sampled; recording into the configured Sink is independent
+// of the flag, which only travels in headers.
 func (t *Tracer) Start(ctx context.Context, name string, attrs ...Attr) (context.Context, *Span) {
+	if ctx == nil {
+		panic("xray: nil context.Context passed to Tracer.Start")
+	}
+
 	if t == nil || !t.enabled {
 		return ctx, nil
 	}
@@ -376,16 +488,15 @@ func (t *Tracer) Start(ctx context.Context, name string, attrs ...Attr) (context
 		traceID = NewTraceID()
 	}
 
+	flags := FlagSampled
+	if parent.IsValid() {
+		flags = parent.Flags
+	}
+
 	sc := SpanContext{
 		TraceID: traceID,
 		SpanID:  NewSpanID(),
-		Flags:   FlagSampled,
-	}
-
-	var copied []Attr
-	if len(attrs) > 0 {
-		copied = make([]Attr, len(attrs))
-		copy(copied, attrs)
+		Flags:   flags,
 	}
 
 	sp := &Span{
@@ -394,8 +505,14 @@ func (t *Tracer) Start(ctx context.Context, name string, attrs ...Attr) (context
 		parent: parent.SpanID,
 		name:   name,
 		start:  time.Now(),
-		attrs:  copied,
 	}
+	// The first four attributes land in sp.inline, so a Start with attributes
+	// is one allocation: the span itself. Anything past four spills to the
+	// heap on the append, and the record's Attrs slice aliases the inline
+	// array — which is fine, because every Span method refuses to touch the
+	// slice once the span has ended (see Span.mu).
+	sp.attrs = sp.inline[:0]
+	sp.attrs = append(sp.attrs, attrs...)
 
 	return ContextWithSpanContext(ctx, sc), sp
 }
@@ -407,9 +524,21 @@ type Span struct {
 	parent SpanID
 	name   string
 	start  time.Time
-	err    error
+
+	// mu guards err, attrs, and ended. The atomic.Bool that used to hold
+	// ended could not cover err and attrs, so a SetError or AddAttrs racing
+	// an End was a data race, and an AddAttrs after End quietly rewrote the
+	// backing array of the "immutable" SpanRecord already sitting in the
+	// sink. The mutex is inline — the span is heap-allocated either way — so
+	// this costs no allocation and roughly a nanosecond on the uncontended
+	// path.
+	mu    sync.Mutex
+	ended bool
+	err   error
+
+	// inline backs attrs while they fit, keeping Start to one allocation.
+	inline [4]Attr
 	attrs  []Attr
-	ended  atomic.Bool
 }
 
 // Context returns the span's SpanContext.
@@ -421,9 +550,16 @@ func (s *Span) Context() SpanContext {
 	return s.sc
 }
 
-// SetError records err on the span.
+// SetError records err on the span. After End, it does nothing.
 func (s *Span) SetError(err error) {
 	if s == nil || err == nil {
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.ended {
 		return
 	}
 
@@ -431,30 +567,51 @@ func (s *Span) SetError(err error) {
 }
 
 // AddAttrs appends attributes to the span. Prefer passing attributes once to
-// Start or batching into a single AddAttrs call.
+// Start or batching into a single AddAttrs call. After End, it does nothing —
+// which is what keeps the Attrs slice inside a SpanRecord already delivered
+// to a sink immutable.
 func (s *Span) AddAttrs(attrs ...Attr) {
 	if s == nil || len(attrs) == 0 {
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.ended {
 		return
 	}
 
 	s.attrs = append(s.attrs, attrs...)
 }
 
-// End finishes the span and emits its SpanRecord. Safe to call more than once.
+// End finishes the span and emits its SpanRecord. Safe to call more than
+// once. SetError and AddAttrs are ignored once it has returned.
 func (s *Span) End() {
-	if s == nil || !s.ended.CompareAndSwap(false, true) {
+	if s == nil {
 		return
 	}
 
+	s.mu.Lock()
+	if s.ended {
+		s.mu.Unlock()
+
+		return
+	}
+
+	s.ended = true
+	err, attrs := s.err, s.attrs
+	s.mu.Unlock()
+
 	dur := time.Since(s.start)
 	if s.tracer.observer != nil {
-		s.tracer.observer(s.name, dur, s.err)
+		s.tracer.observer(s.name, dur, err)
 	}
 
 	if s.tracer.sink != nil {
 		var errStr string
-		if s.err != nil {
-			errStr = s.err.Error()
+		if err != nil {
+			errStr = err.Error()
 		}
 
 		s.tracer.sink.Record(SpanRecord{
@@ -465,7 +622,7 @@ func (s *Span) End() {
 			Start:        s.start,
 			Duration:     dur,
 			Err:          errStr,
-			Attrs:        s.attrs,
+			Attrs:        attrs,
 		})
 	}
 }

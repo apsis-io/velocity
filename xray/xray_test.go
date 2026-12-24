@@ -3,6 +3,7 @@ package xray_test
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -236,5 +237,200 @@ func TestXray_ConcurrentStress(t *testing.T) {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("missing %q", want)
 		}
+	}
+}
+
+// A fixed-size byte array marshals to JSON as an array of decimal numbers,
+// which is not a trace ID any backend can read. MarshalText turns both ID
+// types into W3C hex strings, and omitzero is what lets a root span omit
+// parentSpanId at all: omitempty never fires on a non-slice array.
+func TestSpanRecordJSONHexIDsAndRootParent(t *testing.T) {
+	trace, span, parent := xray.NewTraceID(), xray.NewSpanID(), xray.NewSpanID()
+
+	child := xray.SpanRecord{
+		TraceID:      trace,
+		SpanID:       span,
+		ParentSpanID: parent,
+		Name:         "child",
+		Attrs:        []xray.Attr{{Key: "k", Value: "v"}},
+	}
+
+	b, err := json.Marshal(child)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var back xray.SpanRecord
+	if err := json.Unmarshal(b, &back); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+
+	if back.TraceID != trace || back.SpanID != span || back.ParentSpanID != parent {
+		t.Fatalf("round-trip mismatch: got %s/%s/%s", back.TraceID, back.SpanID, back.ParentSpanID)
+	}
+
+	root, err := json.Marshal(xray.SpanRecord{TraceID: trace, SpanID: span, Name: "root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(string(root), "parentSpanId") {
+		t.Fatalf("root span serialized a parentSpanId: %s", root)
+	}
+
+	if !strings.Contains(string(b), `"traceId":"`+trace.String()+`"`) {
+		t.Fatalf("traceId is not a hex string: %s", b)
+	}
+}
+
+func TestTraceIDSpanIDTextRoundTrip(t *testing.T) {
+	trace, span := xray.NewTraceID(), xray.NewSpanID()
+
+	traceBack, err := hex.DecodeString(trace.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var id xray.TraceID
+	if err := json.Unmarshal([]byte(`"`+trace.String()+`"`), &id); err != nil {
+		t.Fatalf("unmarshal TraceID: %v", err)
+	}
+
+	if !bytes.Equal(id[:], traceBack) {
+		t.Fatalf("TraceID text round-trip mismatch")
+	}
+
+	var sid xray.SpanID
+	if err := sid.UnmarshalText([]byte(span.String())); err != nil {
+		t.Fatalf("unmarshal SpanID: %v", err)
+	}
+
+	if sid != span {
+		t.Fatalf("SpanID text round-trip mismatch")
+	}
+
+	if err := sid.UnmarshalText([]byte("UPPERCASE")); err == nil {
+		t.Fatal("UnmarshalText accepted a non-hex span id")
+	}
+}
+
+// An invalid context must not format as a plausible header string: anything
+// piped through sc.TraceParent() lands downstream verbatim.
+func TestTraceParentOfInvalidContextIsEmpty(t *testing.T) {
+	if got := (xray.SpanContext{}).TraceParent(); got != "" {
+		t.Fatalf("invalid SpanContext.TraceParent = %q, want empty", got)
+	}
+}
+
+// W3C traceparent hex is lowercase; encoding/hex would also accept uppercase,
+// which the conformance suite rejects.
+func TestParseTraceParentRejectsUppercaseHex(t *testing.T) {
+	bad := []string{
+		"00-0102030405060708090A0B0C0D0E0F10-0102030405060708-01",
+		"00-0102030405060708090a0b0c0d0e0f10-010203040506070A-01",
+		"00-0102030405060708090a0b0c0d0e0f10-0102030405060708-0A",
+	}
+
+	for _, raw := range bad {
+		if _, ok := xray.ParseTraceParent(raw); ok {
+			t.Errorf("ParseTraceParent(%q) accepted uppercase hex", raw)
+		}
+	}
+}
+
+// A nil ctx must fail in every mode the tracer can be in: the bug this pins
+// is a call site that passes nil through unit tests with tracing disabled and
+// panics in context.WithValue once production turns tracing on.
+func TestTracerNilContextPanicsInEveryMode(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		tracer := xray.NewTracer(xray.WithEnabled(enabled))
+
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("enabled=%v: nil ctx was accepted", enabled)
+				}
+			}()
+
+			tracer.Start(nil, "op") //nolint:staticcheck
+		}()
+	}
+}
+
+// The parent's sampled decision travels: a -00 upstream must not come back
+// -01 from this service, or every downstream sees a forced sample storm.
+func TestTracerInheritsParentFlags(t *testing.T) {
+	tracer := xray.NewTracer(xray.WithEnabled(false)) // recording is irrelevant here
+
+	unsampled := xray.SpanContext{TraceID: xray.NewTraceID(), SpanID: xray.NewSpanID()}
+	ctx, _ := tracer.Start(xray.ContextWithSpanContext(context.Background(), unsampled), "root")
+
+	if got := xray.SpanFromContext(ctx); got.IsSampled() {
+		t.Fatalf("child of an unsampled parent came back sampled: %+v", got)
+	}
+
+	if got := xray.SpanFromContext(ctx); got.TraceID != unsampled.TraceID {
+		t.Fatalf("child did not inherit the parent trace: %+v", got)
+	}
+}
+
+// SetError and AddAttrs race End from a defer and a watchdog in real code;
+// the mutex must make that boring under -race, and the record in the sink
+// must not change after End.
+func TestSpanMutationAfterEndIsIgnoredAndRaceFree(t *testing.T) {
+	ring := xray.NewRingSink(1)
+	tracer := xray.NewTracer(xray.WithSink(ring))
+
+	_, sp := tracer.Start(context.Background(), "racy", xray.String("a", "1"))
+	sp.End()
+	sp.SetError(errors.New("late"))
+	sp.AddAttrs(xray.String("b", "2"))
+
+	rec := ring.Recent(1)[0]
+	if len(rec.Attrs) != 1 || rec.Err != "" {
+		t.Fatalf("record mutated after End: %+v", rec)
+	}
+
+	var g async.Group
+
+	if err := g.Go(func() {
+		for range 200 {
+			sp.SetError(errors.New("racing"))
+			sp.AddAttrs(xray.Int("i", 1))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := g.Go(func() {
+		for range 200 {
+			sp.End()
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	g.Wait()
+}
+
+// A span's whole lifecycle costs three allocations: the span itself (its
+// first four attributes ride in an inline array — the separate attrs slice
+// is gone), the context wrapper, and the context's boxed value. The inline
+// buffer is what this test pins: it fails if Start starts allocating for
+// attributes again.
+func TestTracerEnabledSpanAllocBudget(t *testing.T) {
+	tracer := xray.NewTracer(xray.WithSink(xray.NewRingSink(4)))
+	errBoom := errors.New("x")
+
+	allocs := testing.AllocsPerRun(100, func() {
+		ctx, sp := tracer.Start(context.Background(), "op", xray.String("k", "v"), xray.Int("n", 1))
+		_ = ctx
+
+		sp.SetError(errBoom)
+		sp.End()
+	})
+
+	if allocs != 3 {
+		t.Fatalf("enabled span allocs = %v, want 3 (span, context wrapper, boxed value)", allocs)
 	}
 }

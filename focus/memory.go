@@ -1,6 +1,7 @@
 package focus
 
 import (
+	"iter"
 	"time"
 
 	"github.com/puzpuzpuz/xsync/v4"
@@ -8,7 +9,7 @@ import (
 
 // Memory is a Focus with a per-entry deadline: a concurrent, string-keyed cache
 // that forgets via lazy expiry with no background sweeper goroutine. The zero
-// value is not usable; construct with NewMemory.
+// value is not usable; construct with NewMemory or NewMemoryWithCap.
 type Memory[V any] struct {
 	m   *xsync.Map[string, memoryEntry[V]]
 	ttl time.Duration
@@ -27,6 +28,15 @@ type memoryEntry[V any] struct {
 // A ttl of zero or less means entries never expire (matching Focus).
 func NewMemory[V any](ttl time.Duration) *Memory[V] {
 	return &Memory[V]{m: xsync.NewMap[string, memoryEntry[V]](), ttl: ttl}
+}
+
+// NewMemoryWithCap creates a Memory with capacity for sizeHint entries, for
+// a cache whose steady-state size is known before it fills.
+func NewMemoryWithCap[V any](ttl time.Duration, sizeHint int) *Memory[V] {
+	return &Memory[V]{
+		m:   xsync.NewMap[string, memoryEntry[V]](xsync.WithPresize(sizeHint)),
+		ttl: ttl,
+	}
 }
 
 // SetClock overrides the time source for tests. Not safe to call concurrently
@@ -85,6 +95,27 @@ func (s *Memory[V]) Range(fn func(key string, v V)) {
 		return true
 	})
 }
+
+// All returns an iterator over every live entry, matching Focus.All: a plain
+// range statement walks the cache and break or return stops it. Expired
+// entries are skipped without deleting.
+func (s *Memory[V]) All() iter.Seq2[string, V] {
+	return func(yield func(string, V) bool) {
+		for k, e := range s.m.All() {
+			if s.expired(e) {
+				continue
+			}
+
+			if !yield(k, e.val) {
+				return
+			}
+		}
+	}
+}
+
+// Clear removes every entry and shrinks the table back to its initial
+// capacity.
+func (s *Memory[V]) Clear() { s.m.Clear() }
 
 // Len counts entries that are still live.
 func (s *Memory[V]) Len() int {

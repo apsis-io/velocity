@@ -6,13 +6,15 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 
 | Module / Package | Import Path | External Deps | Latest Tag |
 |---|---|---|---|
-| Root module | `github.com/apsis-io/velocity` | `github.com/puzpuzpuz/xsync/v4` only | `v0.19.2` |
+| Root module | `github.com/apsis-io/velocity` | `github.com/puzpuzpuz/xsync/v4` only | `v0.20.0` |
 | `ownership` | `.../velocity/ownership` | `nexty`, `traits` | root |
 | `async` | `.../velocity/async` | `nexty`, `ownership`, `traits` | root |
 | `pool` | `.../velocity/pool` | `nexty`, `ownership`, `traits` | root |
 | `dedupe` | `.../velocity/dedupe` | `nexty`, `ownership`, `traits`, `xsync/v4` | root |
 | `resilience` | `.../velocity/resilience` | `nexty`, `traits` | root |
 | `nexty` | `.../velocity/nexty` | stdlib only | root |
+| `focus` | `.../velocity/focus` | `xsync/v4` | root |
+| `xray` | `.../velocity/xray` | stdlib only | root |
 | `mem` | `.../velocity/mem` | stdlib only | root |
 | `traits` | `.../velocity/traits` | stdlib only | root |
 | `opcodes` / `opruntime` | `.../velocity/opcodes`, `.../opruntime` | stdlib only | root |
@@ -38,6 +40,7 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 9. **`resilience` bounds**: `MaxAttempts: 0` requires a `ctx` deadline; otherwise returns `ErrInvalidPolicy` wrapping `ErrNoBound`. All give-ups wrap `ErrGaveUp` via `*RetryError`.
 10. **`failsafeown` hedges**: identify arms via `e.IsHedge()`, **never** `e.Hedges() > 0`. Always configure `CancelIf(func(_ *ownership.Owner[T], err error) bool { return err == nil })` so a fast-failing arm does not cancel a slower succeeding arm.
 11. **`OwnSpan*` cannot `Detach()`**: `Detach()` returns `ErrSpanDetach`; release the owner to release underlying cell borrows.
+12. **`focus` holds plain values only**: overwriting via `Set`/`Swap`/`GetOrSet` or deleting via `Delete` discards the old value silently — parking a `Drop`/`Close`-bearing resource there leaks it. Take resources out with `Take`/`Swap` or the value `Mutate` hands back, and release **after** the call returns (the bucket lock spans `fn`). For lifecycle-bearing values, use `ownership.ShardMap` instead.
 
 ---
 
@@ -50,6 +53,8 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 | Read-only published value (enforced by type) | `ownership.NewFrozen` / `Owner.Freeze` (pair `Frozen[mem.RO]` for bytes) |
 | Reference-counted shared mutable/readable value | `ownership.NewShared` / `Owner.IntoShared` |
 | Coordinated multi-cell locking / staged pipeline | `ownership.Shards`, `ShardMap`, `NewSpan`, `OwnSpan*` |
+| Concurrent string-keyed table of **plain values** / TTL cache (no lifecycle) | `focus.Focus[V]`, `focus.Memory[V]` — **not** for Drop-bearing resources (Invariant 12) |
+| Lightweight spans + Prometheus-style metrics (no deps, no global state) | `xray.Tracer`, `xray.Registry`, `xray.RingSink` |
 | Bounded reusable pool (conns, buffers) | `pool.New` + `pool.Use` / `Get` |
 | Bounded parallel map/foreach/gather/race | `async.New(async.Limited(n))` (`Map`, `ForEach`, `ForEachFuncs`, `Gather`, `Race`, `FirstSuccess`, `ErrGroup`) |
 | Fire-and-forget goroutines with panic safety | `async.Group` (`Go`/`Wait`/`Close`) or `nexty.ControlWaitGroup` |
@@ -161,6 +166,29 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 - **Sentinels**: `ErrMissingResult`, `ErrInvalidConfig`, `ErrNilContext`, `ErrNilFunction`, `ErrNilOwner`, `ErrNilOption`, `ErrDuplicateOption`, `ErrUnsupportedBackend`, `ErrOwnedResult`.
 
 ---
+
+### `focus`
+
+Concurrent string-keyed table of **plain values** over `xsync.Map` (see Invariant 12 for the lifecycle rule).
+
+- `focus.New[V]()`, `focus.NewWithCap[V](sizeHint int)` — presized table.
+- `Get(key) (V, bool)`, `Set(key, v)`, `Delete(key)`, `Take(key) (V, bool)`, `Swap(key, v) (prev V, loaded bool)`, `GetOrSet(key, v) (actual V, loaded bool)`.
+- `Update(key, fn func(cur V, ok bool) V) V` — unconditional store (no identity short-circuit; in-place appends are never dropped).
+- `Mutate(key, fn func(cur V, ok bool) (V, bool)) (actual V, ok bool)` — `fn` returns `(newValue, keep)`; `keep=false` deletes. Returns the value now in the map, or **the removed previous value** when `fn` deleted one (`ok=false`) — release Drop-bearing resources from that value *after* `Mutate` returns, never inside `fn`.
+- `Range(fn func(key string, v V))` / `All() iter.Seq2[string, V]` (break/return stop it) / `Clear()` / `Len() int`.
+- `focus.Memory[V]`: same shape plus TTL — `NewMemory[V](ttl)`, `NewMemoryWithCap[V](ttl, sizeHint)`, `Set` starts the TTL, expired entries are deleted on `Get` and skipped by `Range`/`All` (lazy expiry, no sweeper), `SetClock(func() time.Time)` for tests.
+
+### `xray`
+
+Zero-dependency observability: W3C trace-context spans and Prometheus-style metrics. No globals; a disabled `Tracer` is a nil `*Span` no-op.
+
+- `t := xray.NewTracer(opts ...TracerOption)` — `WithSink(Sink)`, `WithEnabled(bool)`, `WithObserver(fn(name string, d time.Duration, err error))`.
+- `ctx, sp := t.Start(ctx, name, attrs ...Attr) (context.Context, *Span)` — inherits parent `TraceID`/`Flags` from ctx (an unsampled upstream stays unsampled; fresh roots default sampled); **nil ctx panics in every mode**. `*Span` is nil-safe: `Context()`, `SetError(err)`, `AddAttrs(attrs ...Attr)`, `End()` (idempotent; mutation ignored after it).
+- `Attr` constructors: `xray.String`, `Int`, `Int64`, `Bool`, `Duration`.
+- Propagation: `SpanContext{TraceID, SpanID, Flags}` (`IsValid`, `IsSampled`, `TraceParent() string` — `""` when invalid), `ParseTraceParent(string) (SpanContext, bool)` (strict lowercase W3C hex), `InjectTraceParent(http.Header, sc)`, `ExtractTraceParent(h)`, `ContextWithSpanContext`, `SpanFromContext`.
+- IDs: `xray.NewTraceID() TraceID`, `NewSpanID() SpanID` — alloc-free; `TraceID`/`SpanID` marshal to JSON as W3C hex strings (`MarshalText`/`UnmarshalText`); `SpanRecord.ParentSpanID` is `omitzero`, so root spans omit it.
+- Sinks: `Sink`/`SinkFunc`, `xray.NewRingSink(capacity)` (`Record`, `Recent(limit)`, `Len`, `Dropped`); `SpanRecord` is immutable — spans release it fully at `End`.
+- Metrics: `r := xray.NewRegistry(WithNamespace(ns))` — `Counter`, `CounterVec`, `Gauge`, `GaugeFunc`, `Histogram(name, help, buckets)`, `HistogramVec`, `RegisterCollector(name, Collector)`, `Snapshot()`, `WritePrometheus(w)`, `Handler()`, `JSONHandler()`. Pair spans with histograms via `WithObserver`.
 
 ### `resilience`
 
