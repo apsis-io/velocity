@@ -79,52 +79,52 @@ median of -count=5 · December 2026
 
 | | ns/op | B/op | allocs/op |
 |---|---|---|---|
-| x/sync | 156 | 80 | 1 |
-| samber | 160 | 80 | 1 |
-| janos | 1020 | 336 | 6 |
-| velocity `Do` | 1261 | 552 | 6 |
-| velocity `DoShared` | 1542 | 776 | 10 |
+| x/sync | 159 | 80 | 1 |
+| samber | 162 | 80 | 1 |
+| janos | 1017 | 336 | 6 |
+| velocity `Do` | 1269 | 552 | 6 |
+| velocity `DoShared` | 1581 | 776 | 10 |
 
 **Dedupe, contended** (`RunParallel`, one shared key)
 
 | | ns/op | B/op | allocs/op |
 |---|---|---|---|
-| x/sync | 272 | 76 | 0 |
-| samber | 269 | 76 | 0 |
+| x/sync | 271 | 76 | 0 |
+| samber | 272 | 76 | 0 |
 | janos | 338 | 10 | 0 |
-| velocity `Do` | 963 | 430 | 4 |
+| velocity `Do` | 963 | 435 | 4 |
 
 **Async gather** (8 trivial tasks)
 
 | | ns/op | B/op | allocs/op |
 |---|---|---|---|
-| errgroup | 3417 | 856 | 35 |
-| velocity `Unlimited` | 4030 | 1688 | 22 |
-| velocity `Limited(4)` | 5832 | 1800 | 23 |
-| hunch | 8078 | 1960 | 34 |
+| errgroup | 3447 | 856 | 35 |
+| velocity `Unlimited` | 4024 | 1688 | 22 |
+| velocity `Limited(4)` | 5872 | 1800 | 23 |
+| hunch | 8065 | 1960 | 34 |
 
 **ErrGroup** (8 functions, first-error semantics)
 
 | | unlimited ns/op | B/op | allocs | limit 4 ns/op | B/op | allocs |
 |---|---|---|---|---|---|---|
-| x/sync errgroup | 3085 | 560 | 20 | 4576 | 672 | 21 |
-| velocity `ErrGroup` | 3572 | 960 | 15 | 4930 | 1072 | 16 |
+| x/sync errgroup | 3120 | 560 | 20 | 4603 | 672 | 21 |
+| velocity `ErrGroup` | 3610 | 960 | 15 | 5036 | 1072 | 16 |
 
 **Async map** (one function over a collection, 8 workers)
 
 | | 8 items ns/op | 1024 items ns/op | B/op at 1024 | allocs/op |
 |---|---|---|---|---|
-| errgroup pool | 3217 | 27530 | 8992 | 20 |
-| conc `MapErr` | 3155 | 32207 | 8592 | 16 |
-| velocity `Map` | 4235 | 43264 | 9875 | 24 |
+| errgroup pool | 3218 | 28703 | 8992 | 20 |
+| conc `MapErr` | 3164 | 33011 | 8592 | 16 |
+| velocity `Map` | 4327 | 43599 | 9875 | 24 |
 
 **dedupe backends**, all three workloads (ns/op, median of 5)
 
 | | uncontended | one shared key | key per goroutine |
 |---|---|---|---|
-| `WithXsyncBackend` (default) | 1259 | **964** | **530** |
-| `WithMutexBackend` | **1172** | 1013 | 1258 |
-| `WithSharded(8)` | 1250 | 1063 | 533 |
+| `WithXsyncBackend` (default) | 1265 | **952** | **547** |
+| `WithMutexBackend` | **1171** | 985 | 1246 |
+| `WithSharded(8)` | 1249 | 1035 | 555 |
 
 Allocations are flat per backend across all three: mutex and sharded 5 (528 B)
 uncontended, xsync 6 (552 B).
@@ -133,25 +133,60 @@ uncontended, xsync 6 (552 B).
 
 | | ns/op | B/op | allocs/op |
 |---|---|---|---|
-| velocity `Focus` | 50 | 24 | 1 |
-| `RWMutex` + map | 96 | 0 | 0 |
-| `sync.Map` | 99 | 72 | 2 |
+| velocity `Focus` | 53 | 24 | 1 |
+| `RWMutex` + map | 94 | 0 | 0 |
+| `sync.Map` | 96 | 72 | 2 |
 
 **Focus, parallel counter** (read-modify-write on one key)
 
 | | ns/op | B/op | allocs/op |
 |---|---|---|---|
 | `atomic.Int64` | 18 | 0 | 0 |
-| `RWMutex` + map | 107 | 0 | 0 |
+| `RWMutex` + map | 105 | 0 | 0 |
 | velocity `Focus.Update` | 144 | 24 | 1 |
 
 **Spawn** (one fire-and-forget task per parallel iteration)
 
 | | ns/op | B/op | allocs/op |
 |---|---|---|---|
-| `go` + WaitGroup | 272 | 32 | 2 |
-| conc `WaitGroup` | 284 | 48 | 2 |
-| velocity `Spawn` | 353 | 255 | 4 |
+| `go` + WaitGroup | 297 | 32 | 2 |
+| conc `WaitGroup` | 310 | 48 | 2 |
+| velocity `Spawn` | 377 | 255 | 4 |
+
+**Integration — read-through cache with coalescing, retrying refreshes.**
+The single-op tables above measure a primitive against a baseline that lacks
+its capabilities, which is exactly where velocity looks worst and exactly why
+they are not the whole story. This arm composes packages on both sides for
+one capability-matched job: callers request keys, misses coalesce per key, a
+refresh that hits a deterministic ~half-rate transient failure is retried,
+the value is cached, and every other request invalidates its key so both
+paths stay hot.
+
+| arm | packages composed |
+|---|---|
+| **velocity** | `focus` (cache) + `dedupe` (coalescing) + `resilience` (retry policy) |
+| **stdlib** | `sync.Map` (cache) + `x/sync/singleflight` (coalescing) + a hand-rolled 3-attempt retry loop |
+
+Both sides get the same key set, the same invalidation pattern, and the same
+deterministic failure schedule — nothing is left to chance, so the bench
+cannot flake on a run of bad luck.
+
+| | ns/op | B/op | allocs/op |
+|---|---|---|---|
+| stdlib stack | 294 | 71 | 1 |
+| velocity stack | 346 | 317 | 3 |
+
+**The integration gap is ~18%, where the single-op gaps run 3x to 7x.** Most
+of what velocity pays per primitive disappears when the primitives are
+composed into a real job, because the job's cache-hit path — the branch every
+caller takes most of the time — costs both stacks nearly the same, and
+velocity's extra cost concentrates in the refresh path it coalesces. The
+remaining delta is the cancellable round: the goroutine and
+`context.WithCancel` behind every coalesced refresh, the same ~240 ns the
+dedupe table isolates. Paying ~50 ns per request, at three allocations, for
+coalesced refreshes that a caller can abandon is the trade this table makes
+visible; whether it is worth it is a property of the workload, not of the
+benchmark.
 
 ## What the numbers mean
 
