@@ -11,7 +11,7 @@ byte views — built on Go 1.27 generic methods, with a `go vet` analyzer that
 catches leaked handles before the code runs.
 
 ```sh
-go get github.com/apsis-io/velocity@v0.19.2
+go get github.com/apsis-io/velocity@v0.21.0
 ```
 
 **Status: v0.** Requires Go 1.27+. The root module has a single external
@@ -29,6 +29,8 @@ AI/agent-oriented API reference, see [`for_llm.md`](for_llm.md).
 | bounded reusable connections, buffers, or handles with `Stats()` | [`pool`](#pool) |
 | bounded fan-out, `ErrGroup`, `Map`, `Gather`, `Queue`, cancellable locks | [`async`](#async) |
 | request coalescing / singleflight (single, batch, or shared owned results) | [`dedupe`](#dedupe) |
+| concurrent string-keyed table of plain values / TTL cache | [`focus`](#focus) |
+| lightweight spans + Prometheus-style metrics, zero deps, no globals | [`xray`](#xray) |
 | retry, polling (`RetryUntil`), circuit breaker, or tail-latency hedging | [`resilience`](#resilience) |
 | low-level timed/context locks, named locks, semaphores, `ControlWaitGroup` | [`nexty`](#nexty) |
 | zero-copy read-only (`RO`) and capacity-capped mutable (`RW`) byte views | [`mem`](#mem) |
@@ -147,20 +149,27 @@ Full model: [`docs/ownership.md`](docs/ownership.md) · Cheatsheet: [`docs/owner
 
 ### Static leak checking (`velocityvet`)
 
-The separate [`analysis`](analysis/) module ships **`lostrelease`**, a `go vet`
-analyzer modeled on `lostcancel`. It flags any discarded or un-released handle
-returned by `Borrow`, `BorrowMut`, `NewLease`, `pool.Get`, `async.Mutex.Lock`,
-`Semaphore.Acquire`, `Span.Acquire`, `OwnSpan*`, etc.:
+The separate [`analysis`](analysis/) module ships two `go vet` analyzers.
+**`lostrelease`** (modeled on `lostcancel`) flags any discarded or un-released
+handle returned by `Borrow`, `BorrowMut`, `NewLease`, `pool.Get`,
+`async.Mutex.Lock`, `Semaphore.Acquire`, `Span.Acquire`, `OwnSpan*`,
+`dedupe.DoShared`, etc.:
 
 ```sh
-go install github.com/apsis-io/velocity/analysis/cmd/velocityvet@v0.19.2
+go install github.com/apsis-io/velocity/analysis/cmd/velocityvet@v0.21.0
 go vet -vettool=velocityvet ./...
 ```
 
 Any library can opt in by adding a `//velocity:acquires` directive comment on
-handle-returning functions; the analyzer propagates it through Go export-data
-facts. Under `-tags=velocitydebug`, leaked production borrows are also logged
-via `slog` and released so tests keep progressing.
+handle-returning functions; the analyzer propagates it through package facts,
+so the directive reaches callers in other packages of the same vet run (the
+declaring package must itself be vetted at least once for its fact to exist in
+the build cache). **`spanend`** flags an `xray` span started with
+`Tracer.Start` that some return path never ends — `defer sp.End()` directly
+after `Start` is the safe shape, and dropping the span entirely (`_, _ =`)
+is the accepted fire-and-forget. Under `-tags=velocitydebug`, leaked
+production borrows are also logged via `slog` and released so tests keep
+progressing.
 
 ---
 
@@ -206,7 +215,7 @@ outcomes, err = run.GatherFuncs(ctx, fetchA, fetchB)
 first, err := run.FirstSuccess(ctx, tasks...)   // or Race for first completion
 results, err := run.Map(ctx, items, process)    // fixed pool of Limit workers, ordered []R
 err = run.ForEach(ctx, items, visit)            // or ForEachFuncs(ctx, fn1, fn2)
-f := run.Spawn(ctx, fetch)                      // *traits.Future[T], droppable
+f := run.Spawn(ctx, fetch)                      // *traits.Future[T], droppable; one goroutine per call (not Limit-bounded)
 res, err := f.Await(ctx)
 ```
 
@@ -245,12 +254,63 @@ report, err := g.Do(ctx, "report-42", func(ctx context.Context) (Report, error) 
 ```
 
 - `DoBatch` coalesces across a slice of keys in one batch call.
-- `DoBorrowed` / `DoBorrowedMut` loan an `*ownership.Owner[I]` to the round.
+- `DoBorrowed` / `DoBorrowedMut` loan an `*ownership.Owner[I]` to the round;
+  the borrow belongs to the leader alone (taken after joining), so concurrent
+  calls sharing one Owner deduplicate instead of conflicting.
 - `DoShared` (with `WithResultDrop`) returns a counted `*ownership.Shared[V]`
   to every caller; `Drop` runs once after the last release.
 - A round's context derives from `WithBaseContext` (not the leader's request
   context) and stays registered until `fn` returns, preventing stacking if `fn`
   ignores cancellation.
+
+---
+
+## focus
+
+Concurrent string-keyed table of **plain values** over `xsync.Map`, with a TTL
+sibling (`Memory` — lazy expiry, no sweeper goroutine). For values with a
+`Drop` or `Close`, use `ownership.ShardMap` instead: overwriting or deleting
+here discards the old value silently.
+
+```go
+tab := focus.NewWithCap[*Route](1024) // presized; focus.New also works
+tab.Set("/a", route)
+
+if old, removed := tab.Mutate("/a", func(cur *Route, ok bool) (*Route, bool) {
+    return nil, ok // expire this entry
+}); removed && old != nil {
+    old.Release() // the removed value comes back, outside the bucket lock
+}
+
+for k, v := range tab.All() { // iter.Seq2 — break and return stop it
+    _ = k
+    _ = v
+}
+```
+
+---
+
+## xray
+
+Zero-dependency observability: W3C trace-context spans and Prometheus-style
+metrics. No globals — a disabled `Tracer` returns a nil `*Span` that absorbs
+every call.
+
+```go
+tracer := xray.NewTracer(xray.WithSink(xray.NewRingSink(256)))
+
+ctx, sp := tracer.Start(ctx, "fetch", xray.String("peer", name))
+defer sp.End() // idempotent; SetError/AddAttrs are ignored after it
+
+hdr := http.Header{}
+xray.InjectTraceParent(hdr, sp.Context()) // W3C traceparent for downstream calls
+```
+
+Spans are analyzer-checked: `velocityvet`'s `spanend` fails a path that never
+reaches `End`. A valid parent's sampled flag is inherited, so an upstream
+`-00` stays unsampled downstream; a nil `ctx` panics in every tracer mode.
+Pair spans with histograms via `WithObserver`, and export through
+`Registry.WritePrometheus` / `Handler()` / `JSONHandler()`.
 
 ---
 
@@ -262,7 +322,9 @@ Three focused policies plus deterministic testing (`ManualClock`):
   `ErrInvalidPolicy` wrapping `ErrNoBound`). Every give-up is a `*RetryError`
   matching `ErrGaveUp`.
 - **`Breaker`**: circuit breaker (`ConsecutiveFailures`, `FailureRatio`),
-  rejecting with `ErrOpen` while tripped.
+  rejecting with `ErrOpen` while tripped. Errors the `Failure` classifier
+  excludes are neutral: no counts move, no state changes — a canceled probe
+  never closes a HalfOpen breaker onto a dead backend.
 - **`Hedge`**: tail-latency hedging with `LatencyDelay` (quantile-tracked),
   `HedgeBudget` (caps extra load), and `Discard` (disposes losing results).
 
@@ -355,13 +417,9 @@ if err != nil {
 }
 
 // Split into capacity-capped disjoint chunks and populate in parallel:
-var chunks []mem.RW
-for c := range mem.NewRW(raw).Chunks(4) {
-    chunks = append(chunks, c)
-}
-if err := run.ForEach(ctx, workItems, func(_ context.Context, w work) error {
-    w.dst.CopyFrom(mem.S(w.tag))
-    return nil
+chunks := slices.Collect(mem.NewRW(raw).Chunks(4))
+if err := run.ForEach(ctx, chunks, func(_ context.Context, chunk mem.RW) error {
+    return fillChunk(chunk) // each call writes one disjoint view of raw
 }); err != nil {
     return nil, err
 }
