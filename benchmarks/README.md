@@ -176,17 +176,36 @@ cannot flake on a run of bad luck.
 | stdlib stack | 294 | 71 | 1 |
 | velocity stack | 346 | 317 | 3 |
 
-**The integration gap is ~18%, where the single-op gaps run 3x to 7x.** Most
-of what velocity pays per primitive disappears when the primitives are
-composed into a real job, because the job's cache-hit path — the branch every
-caller takes most of the time — costs both stacks nearly the same, and
-velocity's extra cost concentrates in the refresh path it coalesces. The
-remaining delta is the cancellable round: the goroutine and
-`context.WithCancel` behind every coalesced refresh, the same ~240 ns the
-dedupe table isolates. Paying ~50 ns per request, at three allocations, for
-coalesced refreshes that a caller can abandon is the trade this table makes
-visible; whether it is worth it is a property of the workload, not of the
-benchmark.
+**The integration gap is ~10% on this run (328 vs 302 ns/op; ~15% on the
+previous machine pass), where the single-op gaps run 3x to 7x.** Most of
+what velocity pays per primitive disappears when the primitives are composed
+into a real job, because the job's cache-hit path — the branch every caller
+takes most of the time — costs both stacks nearly the same, and velocity's
+extra cost concentrates in the refresh path it coalesces. The remaining
+delta is the cancellable round: the goroutine and `context.WithCancel`
+behind every coalesced refresh, the same ~240 ns the dedupe table isolates.
+Paying ~25-45 ns per request, at three allocations, for coalesced refreshes
+that a caller can abandon is the trade this table makes visible; whether it
+is worth it is a property of the workload, not of the benchmark.
+
+**Integration, abandonment regime** — same composition, but every caller's
+deadline is 1ms against a 5ms backend. This is the regime the throughput
+table cannot see, and it inverts the result:
+
+| | ns/op | B/op | allocs/op |
+|---|---|---|---|
+| velocity `focus` + `dedupe` | **279,894** | 563 | 7 |
+| stdlib `sync.Map` + `singleflight` | 2,624,767 | 365 | 6 |
+
+**velocity is ~9.4x faster here.** The velocity caller abandons its round at
+its deadline — its latency *is* its deadline, its goroutine is back, and the
+round it left keeps working for whoever stays. A singleflight follower
+cannot leave: it blocks until the leader's callback finishes, so its answer
+arrives ~2.6ms late no matter what the caller asked for, deadline or not.
+The throughput table's ~10% premium is the price of this row, and this row
+is why the premium exists. If your callers never have deadlines against slow
+dependencies, take the stdlib stack; if they do, the table above is the
+whole argument.
 
 ## What the numbers mean
 

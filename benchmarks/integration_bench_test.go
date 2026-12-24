@@ -27,6 +27,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/apsis-io/velocity/dedupe"
 	"github.com/apsis-io/velocity/focus"
@@ -159,6 +160,81 @@ func BenchmarkIntegrationCacheRefresh(b *testing.B) {
 				}
 
 				state.Store(key, v.(int))
+			}
+		})
+	})
+}
+
+// BenchmarkIntegrationAbandonment measures the capability the throughput
+// bench cannot see: callers with deadlines shorter than the backend. A
+// velocity caller abandons its coalesced round at the deadline — its
+// latency IS its deadline. A singleflight follower blocks until the
+// leader's callback finishes, so its answer arrives late no matter what
+// the caller wanted. "On time" therefore means different things per arm,
+// and that difference is the capability: an abandoned caller has its
+// goroutine back to do something else.
+//
+// The backend takes 5ms; every caller's deadline is 1ms; 32 callers fire
+// against the same small key set so rounds are always shared.
+func BenchmarkIntegrationAbandonment(b *testing.B) {
+	const backendDelay = 5 * time.Millisecond
+	const callerDeadline = time.Millisecond
+
+	backend := func() int { time.Sleep(backendDelay); return 42 }
+
+	b.Run("velocity/focus+dedupe", func(b *testing.B) {
+		state := focus.New[string, int]()
+		var group dedupe.Group[string, int]
+
+		b.ResetTimer()
+		b.RunParallel(func(pb *testing.PB) {
+			i := 0
+
+			for pb.Next() {
+				key := integrationKeysPool[i%integrationKeys]
+				i++
+
+				callCtx, cancel := context.WithTimeout(context.Background(), callerDeadline)
+
+				v, err := group.Do(callCtx, key, func(ctx context.Context) (int, error) {
+					time.Sleep(backendDelay)
+
+					return backend(), nil
+				})
+				cancel()
+
+				if err == nil {
+					state.Set(key, v)
+				}
+				// err here is the deadline: the caller abandoned on time.
+			}
+		})
+	})
+
+	b.Run("stdlib/syncmap+singleflight", func(b *testing.B) {
+		var (
+			state sync.Map
+			group singleflight.Group
+		)
+
+		b.ResetTimer()
+		b.RunParallel(func(pb *testing.PB) {
+			i := 0
+
+			for pb.Next() {
+				key := integrationKeysPool[i%integrationKeys]
+				i++
+
+				callCtx, cancel := context.WithTimeout(context.Background(), callerDeadline)
+
+				v, _, _ := group.Do(key, func() (any, error) {
+					time.Sleep(backendDelay)
+
+					return backend(), nil
+				})
+				cancel()
+				_ = callCtx // a singleflight follower cannot leave: it waits
+				state.Store(key, v)
 			}
 		})
 	})
