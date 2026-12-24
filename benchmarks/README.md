@@ -1,7 +1,7 @@
 # Comparison benchmarks
 
-Head-to-head benchmarks against the libraries velocity's `dedupe` and `async`
-took their ideas from. This is a separate Go module, so these do **not** run
+Head-to-head benchmarks against the libraries velocity's `dedupe`, `async`,
+and `focus` took their ideas from (or stand in for). This is a separate Go module, so these do **not** run
 under the root module's `go test ./...`:
 
 ```sh
@@ -35,6 +35,21 @@ one actually does:
 |---|---|---|---|---|
 | **velocity** `async.ErrGroup` | yes, with cause | Runner's, bounds goroutines | recovered as error | `Errors()` |
 | **x/sync** `errgroup` | yes, with cause | `SetLimit`, bounds goroutines | re-panic in `Wait` | first only |
+
+| | typed keys | read-modify-write primitive | TTL | result |
+|---|---|---|---|---|
+| **velocity** `focus.Focus` | any comparable, int-key fast path | `Update` / `Mutate` compute under the bucket lock | `Memory` sibling | bare value, iterator (`All`) |
+| **`sync.Map`** | any `any` boxing | none — lock around Load/Store | none | bare value |
+| **`RWMutex` + `map`** | any | lock spans read + write | none | bare value |
+| **`atomic.Int64`** | single counter only | `Add` | none | int |
+
+The focus arms share one table and run fully parallel; the counter arm is
+where the shapes genuinely differ — `Update` computes under one bucket lock,
+`sync.Map` must lock around Load/Store, and the atomic arm is the floor a
+single-counter workload should compare against. The Spawn arms measure
+per-start overhead only: `Spawn` returns an awaitable `*Future` for an
+unbounded number of later readers, which a `go` statement and a WaitGroup do
+not offer.
 
 | | per-item result | pool | cancellable |
 |---|---|---|---|

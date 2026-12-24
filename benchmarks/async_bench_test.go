@@ -3,11 +3,13 @@ package benchmarks_test
 import (
 	"context"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"testing"
 
 	"github.com/aaronjan/hunch"
 	"github.com/apsis-io/velocity/async"
+	"github.com/sourcegraph/conc"
 	"github.com/sourcegraph/conc/iter"
 	"golang.org/x/sync/errgroup"
 )
@@ -243,4 +245,61 @@ func BenchmarkErrGroup(b *testing.B) {
 			}
 		})
 	}
+}
+
+// Spawn against the shapes it replaces for fire-and-forget work with a
+// droppable handle: a raw `go` statement plus WaitGroup, and conc's
+// WaitGroup. The arms are not equivalent — Spawn hands back a *Future any
+// number of callers can await later, the raw shape coordinates through the
+// caller's own channel, and conc's through its WaitGroup — so this measures
+// per-start overhead, not capability.
+func BenchmarkSpawn(b *testing.B) {
+	b.Run("velocity/spawn", func(b *testing.B) {
+		run, err := async.New(async.Unlimited)
+		if err != nil {
+			b.Fatal(err)
+		}
+
+		b.ReportAllocs()
+		b.RunParallel(func(pb *testing.PB) {
+			for pb.Next() {
+				f := run.Spawn(context.Background(), func(ctx context.Context) (int, error) { return benchmarkTask(ctx, 0) })
+				_, _ = f.Await(context.Background())
+			}
+		})
+	})
+
+	b.Run("go-waitgroup", func(b *testing.B) {
+		b.ReportAllocs()
+		b.RunParallel(func(pb *testing.PB) {
+			for pb.Next() {
+				var wg sync.WaitGroup
+
+				wg.Add(1)
+
+				go func() {
+					defer wg.Done()
+
+					_, _ = benchmarkTask(context.Background(), 0)
+				}()
+
+				wg.Wait()
+			}
+		})
+	})
+
+	b.Run("conc-waitgroup", func(b *testing.B) {
+		b.ReportAllocs()
+		b.RunParallel(func(pb *testing.PB) {
+			for pb.Next() {
+				var wg conc.WaitGroup
+
+				wg.Go(func() {
+					_, _ = benchmarkTask(context.Background(), 0)
+				})
+
+				wg.Wait()
+			}
+		})
+	})
 }

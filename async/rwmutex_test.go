@@ -3,6 +3,7 @@ package async_test
 import (
 	"context"
 	"errors"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -91,6 +92,28 @@ func TestRWMutexWriterTakesPriorityOverNewReaders(t *testing.T) {
 
 	<-writerWaiting
 
+	// The writer registers as waiting a few instructions after signalling —
+	// and this test used to race that window, admitting its own reader
+	// before the waiting counter existed. TryRLock refuses exactly while a
+	// writer is waiting and takes nothing when it refuses, so spinning on it
+	// is a side-effect-free wait for the registration the check below
+	// depends on.
+	deadline := time.Now().Add(2 * time.Second)
+
+	for {
+		if p, ok := mu.TryRLock(); ok {
+			p.Release()
+		} else {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatal("the writer never registered as waiting")
+		}
+
+		runtime.Gosched()
+	}
+
 	readerTook := make(chan struct{})
 
 	go func() {
@@ -101,10 +124,8 @@ func TestRWMutexWriterTakesPriorityOverNewReaders(t *testing.T) {
 		}
 	}()
 	// The 100ms is a bound on how long we watch for the wrong thing, not a
-	// measurement: if the reader were admitted the select takes the first
-	// branch at once and fails. If the writer had not registered, the reader
-	// would be admitted and this would fail too, so the window cannot hide the
-	// bug it is watching for.
+	// measurement: with the writer registered, an admitted reader takes the
+	// first branch at once and fails.
 	select {
 	case <-readerTook:
 		t.Fatal("RLock was admitted while a writer was waiting")
