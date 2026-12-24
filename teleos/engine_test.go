@@ -753,3 +753,165 @@ func TestEngineNegativeConfigFallsBackToDefaults(t *testing.T) {
 		t.Fatalf("status = %v, want the default cap to catch a 200-effect want", report.Status)
 	}
 }
+
+type holdState struct {
+	value    string
+	settling bool // an applied effect is settling asynchronously
+}
+
+// A hold pass — an open frontier wanting no effects while an asynchronous
+// transition settles — must not enter the oscillation window on either side.
+// Frontiers that bounce across a hold with nothing applied are waiting, not
+// fighting: the walk below ends in Frontier, which the unguarded window
+// reported as a terminal Oscillating.
+func TestEngineHoldPassesDoNotManufactureOscillation(t *testing.T) {
+	plan := []Stage[holdState, string]{
+		{Name: "Boot", Check: Rule(
+			func(s holdState) bool { return s.booted() },
+			func(holdState) []string { return nil },
+		)},
+		{Name: "Config", Check: Rule(
+			func(s holdState) bool { return s.value == "configured" },
+			func(holdState) []string { return []string{"RELOAD"} },
+		)},
+	}
+
+	engine, err := New(Config[holdState, string]{
+		Plan:      plan,
+		EffectKey: func(s string) string { return s },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	world := holdState{value: "raw"}
+
+	report := engine.Step(world) // Boot open, holding on the async boot
+	if report.Status != Frontier || len(report.Want) != 0 {
+		t.Fatalf("pass 1 = %v want %v, want a hold at the frontier", report.Status, report.Want)
+	}
+
+	world.value = "booted"
+
+	report = engine.Step(world) // Config open, one effect
+	if report.Status != Frontier || len(report.Want) != 1 {
+		t.Fatalf("pass 2 = %v want %v, want the RELOAD effect", report.Status, report.Want)
+	}
+
+	world.value = "reloading" // the reload re-opens Boot; nothing to apply
+
+	report = engine.Step(world)
+	if report.Status != Frontier {
+		t.Fatalf("a hold between effects diagnosed %v — a bounced frontier is not a fight", report.Status)
+	}
+}
+
+// The same gate must not blind the detector: a real A-B-A straddled by holds
+// is caught, because only effect passes shift the two-pass window.
+func TestEngineOscillationThroughHoldsIsStillDetected(t *testing.T) {
+	plan := []Stage[holdState, string]{
+		{Name: "Lower", Check: Rule(
+			func(s holdState) bool { return s.value == "a" },
+			func(s holdState) []string {
+				if s.settling {
+					return nil
+				}
+
+				return []string{"SET_A"}
+			},
+		)},
+		{Name: "Upper", Check: Rule(
+			func(s holdState) bool { return s.value == "b" },
+			func(s holdState) []string {
+				if s.settling {
+					return nil
+				}
+
+				return []string{"SET_B"}
+			},
+		)},
+	}
+
+	engine, err := New(Config[holdState, string]{
+		Plan:      plan,
+		EffectKey: func(s string) string { return s },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	world := holdState{}
+
+	saw := Status(0)
+
+	for range 12 {
+		report := engine.Step(world)
+
+		switch report.Status {
+		case Frontier:
+			if len(report.Want) == 0 {
+				world.settling = false // the async transition settles
+			} else {
+				world.settling = true
+
+				switch report.Want[0] {
+				case "SET_A":
+					world.value = "a"
+				case "SET_B":
+					world.value = "b"
+				}
+			}
+		case Oscillating:
+			saw = Oscillating
+			return
+		default:
+			t.Fatalf("unexpected %v at pass %d", report.Status, report.Passes)
+		}
+	}
+
+	if saw != Oscillating {
+		t.Fatal("an A-B-A fight straddled by settling holds was never diagnosed")
+	}
+}
+
+// A hold between two applications of the same effect is the healthy repeat:
+// an activating unit re-emits while reality catches up, and it must converge
+// (or stall) rather than read as a fight.
+func TestEngineHealthyRepeatAcrossHoldsIsNotOscillation(t *testing.T) {
+	plan := []Stage[holdState, string]{
+		{Name: "Watch", Check: Rule(
+			func(holdState) bool { return false }, // never satisfied; the world is stuck
+			func(s holdState) []string {
+				if s.settling {
+					return nil
+				}
+
+				return []string{"SET_A"}
+			},
+		)},
+	}
+
+	engine, err := New(Config[holdState, string]{
+		Plan:      plan,
+		EffectKey: func(s string) string { return s },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for range 6 {
+		world := holdState{}
+
+		report := engine.Step(world)
+		if report.Status != Frontier {
+			t.Fatalf("a same-effect repeat across holds diagnosed %v", report.Status)
+		}
+
+		report = engine.Step(holdState{settling: true})
+		if report.Status != Frontier || len(report.Want) != 0 {
+			t.Fatalf("the hold pass reported %v want %v", report.Status, report.Want)
+		}
+	}
+}
+
+func (s holdState) booted() bool { return s.value == "booted" || s.value == "reloading" }

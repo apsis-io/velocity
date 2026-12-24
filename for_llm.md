@@ -240,7 +240,7 @@ Zero-dependency observability: W3C trace-context spans and Prometheus-style metr
 - **`traits`**: `Drop[T]`, `Clone[T]`, `ComposeDrops`, `ComposeClones`, `Result[R]{Value, Err}`, `NewFuture[R]()` (`Resolve`, `Try`, `Await(ctx)`), `*Panic{Value, Stack}`, `ErrCallbackExit`, `*ConfigError`.
 - **`opcodes` / `opruntime`**: `Instruction{Op, ...}`, `NewTable[Ctx, In, Out]()` (`Register`, `RegisterAtom`), `BindAtom`, `CallAtom`, `Run`.
 - **`failsafeown`**: `Get[T](ctx, exec, fn, hooks)`, `GetWithExecution[T](ctx, exec, fn, hooks)` — releases every `*ownership.Owner[T]` discarded by the `failsafe-go` policy chain.
-- **`teleos`**: `New(Config{Plan, Names, ...})` → `Engine.Step(obs) Report[S, E]`; combinators `Rule`, `Align`, `Plan`, `Concurrent`, `Chain`, `Diverge`, `Converge`, `DAG`. Runtime: `teleos/converge.New(...)`. Tests: `teleos/entropy.Run` / `Recover`.
+- **`teleos`**: `New(Config{Plan []Stage[S, E], MaxEffects, MaxPasses, MaxStalls, Same, EffectKey})` — each `Stage{Name, Check func(S) (bool, []E)}` — → `Engine.Step(obs) Report[S, E]` (`Frontier`/`Want`/`Stage`, terminal `Converged`/`Stalled`/`Oscillating`/`Exhausted` until `Reset`; hold passes wanting no effects don't enter the oscillation window). Combinators `Rule`, `Align`, `Plan`, `Concurrent`, `Chain`, `Diverge`, `Converge`, `DAG`. Runtime: `teleos/converge.New(...)` (Resets after `Converged` — the daemon watch shape). Tests: `teleos/entropy.Run` / `Recover`.
 
 ---
 
