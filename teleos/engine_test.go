@@ -842,8 +842,6 @@ func TestEngineOscillationThroughHoldsIsStillDetected(t *testing.T) {
 
 	world := holdState{}
 
-	saw := Status(0)
-
 	for range 12 {
 		report := engine.Step(world)
 
@@ -862,16 +860,13 @@ func TestEngineOscillationThroughHoldsIsStillDetected(t *testing.T) {
 				}
 			}
 		case Oscillating:
-			saw = Oscillating
 			return
 		default:
 			t.Fatalf("unexpected %v at pass %d", report.Status, report.Passes)
 		}
 	}
 
-	if saw != Oscillating {
-		t.Fatal("an A-B-A fight straddled by settling holds was never diagnosed")
-	}
+	t.Fatal("an A-B-A fight straddled by settling holds was never diagnosed")
 }
 
 // A hold between two applications of the same effect is the healthy repeat:

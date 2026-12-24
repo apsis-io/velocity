@@ -1,5 +1,5 @@
 module github.com/apsis-io/velocity
 
-go 1.27.0
+go 1.27.5
 
 require github.com/puzpuzpuz/xsync/v4 v4.5.1

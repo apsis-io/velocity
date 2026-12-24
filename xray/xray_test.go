@@ -352,7 +352,7 @@ func TestTracerNilContextPanicsInEveryMode(t *testing.T) {
 				}
 			}()
 
-			tracer.Start(nil, "op") //nolint:staticcheck
+			tracer.Start(nil, "op") /* a nil context is exactly what is under test */ //lint:ignore SA1012 a nil context is what is under test
 		}()
 	}
 }

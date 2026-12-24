@@ -271,22 +271,19 @@ func TestGiveUpIsOneErrorWhicheverBoundBinds(t *testing.T) {
 // an ordinary cancellation, and a nil-ctx bug that rides inside it is
 // invisible to exactly the handlers built to filter that case.
 func TestNilContextIsErrNilContextEverywhere(t *testing.T) {
-	//lint:ignore SA1012 a nil context is what is under test
-	_, err := resilience.Retry(nil, resilience.Policy{MaxAttempts: 1}, func(context.Context) (int, error) { return 0, nil })
+	_, err := resilience.Retry(nil, resilience.Policy{MaxAttempts: 1}, func(context.Context) (int, error) { return 0, nil }) //lint:ignore SA1012 a nil context is what is under test
 	if !errors.Is(err, traits.ErrNilContext) || errors.Is(err, context.Canceled) {
 		t.Errorf("Retry(nil) = %v", err)
 	}
 
-	//lint:ignore SA1012 a nil context is what is under test
 	_, err = resilience.RetryUntil(nil, resilience.UntilPolicy{MaxAttempts: 1},
-		func(context.Context) (int, bool, error) { return 0, true, nil })
+		func(context.Context) (int, bool, error) { return 0, true, nil }) //lint:ignore SA1012 a nil context is what is under test
 	if !errors.Is(err, traits.ErrNilContext) || errors.Is(err, context.Canceled) {
 		t.Errorf("RetryUntil(nil) = %v", err)
 	}
 
-	//lint:ignore SA1012 a nil context is what is under test
 	_, err = resilience.Hedge(nil, resilience.HedgePolicy[int]{MaxAttempts: 2, Delay: func(int) time.Duration { return 0 }},
-		func(context.Context, int) (int, error) { return 0, nil })
+		func(context.Context, int) (int, error) { return 0, nil }) //lint:ignore SA1012 a nil context is what is under test
 	if !errors.Is(err, traits.ErrNilContext) || errors.Is(err, context.Canceled) {
 		t.Errorf("Hedge(nil) = %v", err)
 	}
@@ -296,22 +293,21 @@ func TestNilContextIsErrNilContextEverywhere(t *testing.T) {
 		t.Fatal(berr)
 	}
 
-	//lint:ignore SA1012 a nil context is what is under test
-	_, err = b.Do(nil, func(context.Context) (int, error) { return 0, nil })
+	_, err = b.Do(nil, func(context.Context) (int, error) { return 0, nil }) //lint:ignore SA1012 a nil context is what is under test
 	if !errors.Is(err, traits.ErrNilContext) || errors.Is(err, context.Canceled) {
 		t.Errorf("Breaker.Do(nil) = %v", err)
 	}
 
-	if err := resilience.RealClock().Sleep(nil, time.Millisecond); !errors.Is(err, traits.ErrNilContext) {
-		//lint:ignore SA1012 a nil context is what is under test
-		t.Errorf("RealClock.Sleep(nil) = %v", err)
+	realErr := resilience.RealClock().Sleep(nil, time.Millisecond) //lint:ignore SA1012 a nil context is what is under test
+	if !errors.Is(realErr, traits.ErrNilContext) || errors.Is(realErr, context.Canceled) {
+		t.Errorf("RealClock.Sleep(nil) = %v", realErr)
 	}
 
 	clock := resilience.NewManualClock(time.Unix(0, 0))
 
-	//lint:ignore SA1012 a nil context is what is under test
-	if err := clock.Sleep(nil, time.Millisecond); !errors.Is(err, traits.ErrNilContext) {
-		t.Errorf("ManualClock.Sleep(nil) = %v", err)
+	manualErr := clock.Sleep(nil, time.Millisecond) //lint:ignore SA1012 a nil context is what is under test
+	if !errors.Is(manualErr, traits.ErrNilContext) || errors.Is(manualErr, context.Canceled) {
+		t.Errorf("ManualClock.Sleep(nil) = %v", manualErr)
 	}
 }
 

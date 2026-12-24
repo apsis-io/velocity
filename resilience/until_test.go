@@ -113,9 +113,8 @@ func TestRetryUntilValidation(t *testing.T) {
 		t.Fatalf("nil probe = %v", err)
 	}
 
-	//lint:ignore SA1012 a nil context is what is under test
 	_, err = resilience.RetryUntil(nil, resilience.UntilPolicy{MaxAttempts: 1},
-		func(context.Context) (int, bool, error) { return 0, true, nil })
+		func(context.Context) (int, bool, error) { return 0, true, nil }) //lint:ignore SA1012 a nil context is what is under test
 	if !errors.Is(err, traits.ErrNilContext) {
 		t.Fatalf("nil ctx = %v", err)
 	}

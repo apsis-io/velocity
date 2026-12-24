@@ -3,12 +3,12 @@ set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 fmt:
     test -z "$(gofmt -l .)"
 
-# The analysis tools run under one pinned toolchain, declared once: their
-# export-data readers stop at version 4, and a floating toolchain newer
-# than that (1.27.2 writes version 5) feeds them what they cannot read.
-# Same pin CI uses — the two move together, and both move when the
+# The analysis tools run under one pinned toolchain, declared once, so the
+# export data a build writes is exactly the version their readers accept
+# (x/tools v0.54 and staticcheck v0.8.2 read version 5; older readers do
+# not). Same pin CI uses — the two move together, and both move when the
 # analyzers ship readers for the new format.
-export GOTOOLCHAIN := "go1.27.1"
+export GOTOOLCHAIN := "go1.27.5"
 
 vet:
     go vet ./...
@@ -25,7 +25,7 @@ vet:
 # it and each module is run from a subshell. `go -C ./...` in the root would
 # not work either — it is a separate module.
 #
-#   go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.13.2
+#   go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
 wsl:
     golangci-lint run ./...
     (cd failsafeown && golangci-lint run ./...)

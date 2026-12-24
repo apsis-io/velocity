@@ -24,12 +24,13 @@ env:
   # The analyzer is built once and reused by every vet step below.
   VELOCITYVET: ${{ github.workspace }}/bin/velocityvet
   # The analysis tools (staticcheck, golangci-lint, velocityvet, the drift
-  # test) run on a pinned toolchain — their export-data readers lag the
-  # floating toolchain's writer. Bump alongside their releases. The pin
-  # itself lives ON the steps that need it, not here: setup-go exports
+  # test) run on a pinned toolchain, so the export data a build writes is
+  # exactly the version their readers accept. Bump alongside their releases
+  # (x/tools v0.54 and staticcheck v0.8.2 read version 5). The pin itself
+  # lives ON the steps that need it, not here: setup-go exports
   # GOTOOLCHAIN=local through GITHUB_ENV, and GITHUB_ENV outranks workflow
   # and job env — only step-level env wins over it.
-  GOTOOLCHAIN: go1.27.1
+  GOTOOLCHAIN: go1.27.5
 
 jobs:
   check:
@@ -61,22 +62,19 @@ jobs:
           go -C failsafeown vet ./...
           go -C teleos vet ./...
 
-      # The toolchain floats on 1.27.x, but staticcheck pins its own:
-      # 2026.2.1's export-data reader stops at version 4, and 1.27.2's
-      # stdlib writes version 5. GOTOOLCHAIN hands the step a 1.27.1
-      # GOROOT whose export data it can read, analyzing a module that
-      # still targets the same language version. Bump the pin when
-      # staticcheck ships a reader for the new format.
+      # staticcheck 2026.2.2 (v0.8.2) reads export data version 5, which is
+      # what go1.27.2+ writes — the same format version the workflow pin's
+      # toolchain produces, so the analysis runs on the toolchain the
+      # modules target. Bump the two together when either moves.
       # Installed and run as a plain step rather than through
       # staticcheck-action: with install-go: false the action forces
-      # GOTOOLCHAIN=local on its own steps, overriding the workflow pin and
-      # handing staticcheck a toolchain whose export data it cannot read.
+      # GOTOOLCHAIN=local on its own steps, overriding the workflow pin.
       # A run step inherits the workflow env, which is the whole pin.
       - name: staticcheck
         env:
-          GOTOOLCHAIN: go1.27.1
+          GOTOOLCHAIN: go1.27.5
         run: |
-          go install honnef.co/go/tools/cmd/staticcheck@2026.2.1
+          go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           staticcheck ./...
 
@@ -88,15 +86,15 @@ jobs:
       # non-go binary, so each is run from a subshell.
       - name: install golangci-lint
         run: |
-          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
-      # Same pin as staticcheck: the analyzers' export-data readers lag the
-      # floating toolchain's writer, so the analysis steps run on the
-      # toolchain they can read while build and test take the new format.
+      # Same pin as staticcheck: the analysis steps run on the toolchain
+      # whose export data their readers accept, while build and test are
+      # free to float.
       - name: wsl
         env:
-          GOTOOLCHAIN: go1.27.1
+          GOTOOLCHAIN: go1.27.5
         run: |
           golangci-lint run ./...
           (cd failsafeown && golangci-lint run ./...)
@@ -107,7 +105,7 @@ jobs:
       # velocity's own analyzer, over both modules that use the library.
       - name: lostrelease
         env:
-          GOTOOLCHAIN: go1.27.1
+          GOTOOLCHAIN: go1.27.5
         run: |
           go -C analysis build -o "$VELOCITYVET" ./cmd/velocityvet
           go vet -vettool="$VELOCITYVET" ./...
@@ -121,15 +119,15 @@ jobs:
           go -C teleos test ./...
 
       # The acquirer-table drift test loads velocity's packages through the
-      # analysis module's x/tools, whose export-data reader stops at version
-      # 4 — the same ceiling the analysis tools below run under.
+      # analysis module's x/tools (v0.54 reads export data version 5 — the
+      # same ceiling the other analysis steps run under).
       # -mod=mod: the fixture module's go.sum follows the nsync version the
       # working tree requires, and a readonly load on a fresh runner fails
       # the drift test on every bump. The checkout is ephemeral; the sums
       # it generates are not committed.
       - name: analysis tests
         env:
-          GOTOOLCHAIN: go1.27.1
+          GOTOOLCHAIN: go1.27.5
           GOFLAGS: -mod=mod
         run: go -C analysis test ./...
 
