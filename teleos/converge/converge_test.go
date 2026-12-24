@@ -593,22 +593,28 @@ func TestConvergerCollapsesAwakeStorm(t *testing.T) {
 		t.Fatal("the gated pass never converged")
 	}
 
-	// Settle: the collapsed wake may serve exactly one more pass, which
-	// observes once more and finds the world already at rest.
+	// Settle. How many passes the storm yields is the scheduler's call, and
+	// the coalescing contract is the upper bound, not the count: if the first
+	// wake handed the loop its pass directly, a second token queues behind it
+	// and serves one more pass — three observes, the gated pass's two plus
+	// the collapsed wake's. If the loop had not reached its select before the
+	// storm landed, every wake dropped into the cap-one buffer and only the
+	// first survived — two observes, the same gated pass, no queued wake.
+	// What coalescing promises is that five wakes do not become five passes.
 	deadline := time.After(5 * time.Second)
 
-	for observes.Load() < 3 {
+	for observes.Load() < 2 {
 		select {
 		case <-deadline:
-			t.Fatalf("observes = %d, want the gated pass plus the collapsed wake's", observes.Load())
+			t.Fatalf("observes = %d, want the gated pass at least", observes.Load())
 		case <-time.After(time.Millisecond):
 		}
 	}
 
 	time.Sleep(50 * time.Millisecond)
 
-	if got := observes.Load(); got != 3 {
-		t.Fatalf("observes = %d after the storm settled, want 3: the gated pass, its convergence check, and the collapsed wake's pass", got)
+	if got := observes.Load(); got != 2 && got != 3 {
+		t.Fatalf("observes = %d after the storm settled, want 2 or 3 — five wakes must coalesce, not become five passes", got)
 	}
 }
 
