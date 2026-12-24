@@ -230,7 +230,10 @@ func (g *Group[K, V]) Do(ctx context.Context, key K, fn func(context.Context) (V
 // DoShared is Do returning an independently released ownership handle per
 // caller. On an owned group every caller's handle counts toward one cell,
 // and the group's Drop runs when the last of them releases; on a plain group
-// each handle is its own cell over a copy, with nothing to drop.
+// each handle is its own cell over a copy, with nothing to drop. The handle
+// must be released on every path — velocityvet's lostrelease checks it.
+//
+//velocity:acquires
 func (g *Group[K, V]) DoShared(ctx context.Context, key K, fn func(context.Context) (V, error)) (*ownership.Shared[V], error) {
 	if err := g.check(ctx, fn); err != nil {
 		return nil, err
@@ -259,7 +262,7 @@ func (g *Group[K, V]) check(ctx context.Context, fn func(context.Context) (V, er
 		return ErrNilFunction
 	}
 
-	return ctx.Err()
+	return context.Cause(ctx)
 }
 
 func (g *Group[K, V]) checkPlain(ctx context.Context, fn func(context.Context) (V, error)) error {
@@ -402,23 +405,41 @@ func (g *Group[K, V]) runBatch(keys []K, calls map[K]*call[V], fn func(context.C
 		start = time.Now()
 	}
 
+	// The same exit accounting run keeps: a callback ending through
+	// runtime.Goexit — t.Fatal in a test, say — runs defers with recover
+	// seeing nothing, and without the flag every key of the batch would be
+	// completed with a nil error and a zero value, a fake success handed to
+	// every waiter and, on a plain group, to every caller after them.
+	normal := false
+
+	var panicErr *traits.Panic
+
 	defer func() {
-		if recovered := recover(); recovered != nil {
+		if !normal && panicErr == nil {
 			for _, key := range keys {
-				calls[key].panicErr = &traits.Panic{Value: recovered, Stack: debug.Stack()}
+				if calls[key].err == nil && calls[key].panicErr == nil {
+					calls[key].err = traits.ErrCallbackExit
+				}
 			}
+		}
+
+		for _, key := range keys {
+			calls[key].panicErr = panicErr
 		}
 
 		for _, key := range keys {
 			g.complete(key, calls[key], start)
 		}
 	}()
+	defer capturePanic(&panicErr)
 
 	values, err := fn(ctx, keys)
 	if err != nil {
 		for _, key := range keys {
 			calls[key].err = err
 		}
+
+		normal = true
 
 		return
 	}
@@ -432,6 +453,8 @@ func (g *Group[K, V]) runBatch(keys []K, calls map[K]*call[V], fn func(context.C
 
 		calls[key].value = value
 	}
+
+	normal = true
 }
 
 func (g *Group[K, V]) run(key K, c *call[V], fn func(context.Context) (V, error)) {
@@ -511,6 +534,14 @@ func (g *Group[K, V]) complete(key K, c *call[V], start time.Time) {
 	close(c.done)
 	c.exec.cancel()
 
+	// The hook runs after the wake, deliberately. OnComplete may reenter the
+	// same key — that is a documented shape, and a test contract — and a
+	// hook-before-wake ordering deadlocks against it: the reentrant round's
+	// own complete would block on any guard the outer hook holds, its done
+	// would never close, and the outer hook would wait on the wake it is
+	// itself gating. The cost is that a caller reading a metric right after
+	// Do returns can race the hook writing it; ordering that wants the hook's
+	// result takes it from the hook, not from the wake.
 	if g.hooks.OnComplete != nil {
 		g.hooks.OnComplete(key, time.Since(start), hookErr)
 	}
@@ -540,7 +571,7 @@ func (g *Group[K, V]) await(ctx context.Context, key K, c *call[V]) bool {
 func (g *Group[K, V]) wait(ctx context.Context, key K, c *call[V]) (V, error) {
 	var zero V
 	if !g.await(ctx, key, c) {
-		return zero, ctx.Err()
+		return zero, context.Cause(ctx)
 	}
 	// The round is complete, so its fields are immutable now; the value is
 	// copied before leaving, since leaving may release the round.
@@ -560,7 +591,7 @@ func (g *Group[K, V]) wait(ctx context.Context, key K, c *call[V]) (V, error) {
 
 func (g *Group[K, V]) waitShared(ctx context.Context, key K, c *call[V]) (*ownership.Shared[V], error) {
 	if !g.await(ctx, key, c) {
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 
 	panicErr, err := c.panicErr, c.err
@@ -630,6 +661,45 @@ func (g *Group[K, V]) Forget(key K) bool {
 	_, ok := g.backend.delete(key)
 
 	return ok
+}
+
+// failRoundIfSolo fails a round this caller registered but whose goroutine
+// has not started — a batch leader abandoned during the join loop, before
+// runBatch ever went out. Leaving such a key would strand it: leave only
+// marks the round abandoned and waits for a completion no goroutine will
+// ever run, so the key sits in the backend with an open done channel and
+// every later caller on it hangs in awaitRetired until the process ends.
+// Under the same lock the accepting door closes first, so no caller can
+// slip in behind the check: with no other waiter the round is failed in
+// place — key unregistered, done closed, the joining cause delivered — and
+// with one, the round is marked abandoned and false returned, telling the
+// caller to leave its own seat and start the goroutine that hands the
+// innocent follower the real work instead of this failure.
+func (g *Group[K, V]) failRoundIfSolo(key K, c *call[V], err error) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.finished || c.abandoned {
+		return false
+	}
+
+	c.accepting = false
+
+	if c.waiting > 1 {
+		c.abandoned = true
+
+		return false
+	}
+
+	c.finished = true
+	if c.err == nil {
+		c.err = err
+	}
+
+	g.backend.compareAndDelete(key, c)
+	close(c.done)
+
+	return true
 }
 
 // Cancel asks the in-flight operation for a key to stop.

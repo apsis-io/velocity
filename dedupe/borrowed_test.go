@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -254,4 +255,124 @@ func TestDoBorrowedFiresHooks(t *testing.T) {
 	if len(joins) != 2 || !joins[0] || joins[1] || completes != 1 {
 		t.Fatalf("joins=%v completes=%d", joins, completes)
 	}
+}
+
+// Two concurrent calls sharing one Owner used to be structurally unable to
+// deduplicate: both reached for the borrow before joining, and the follower's
+// BorrowMut conflicted with the leader's loan before it ever saw the round.
+// The borrow now belongs to the leader path alone — the follower waits on the
+// round and only checks the owner still exists.
+func TestDoBorrowedMutConcurrentCallsShareOneOwner(t *testing.T) {
+	joined := make(chan struct{}, 3)
+
+	hooks := dedupe.Hooks[string]{
+		OnJoin: func(_ string, leader bool) {
+			if !leader {
+				joined <- struct{}{}
+			}
+		},
+	}
+
+	group, err := dedupe.New[string, int](dedupe.WithHooks[string, int](hooks))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	state := ownership.Own(0)
+
+	var runs atomic.Int32
+
+	started := make(chan struct{})
+
+	work := func(_ context.Context, v *int) (int, error) {
+		if runs.Add(1) == 1 {
+			close(started)
+
+			// Hold the round until all three followers are on it: singleflight
+			// deduplicates a window, it does not memoize, and a caller that
+			// arrives after the round closed starts a fresh one legitimately.
+			for range 3 {
+				select {
+				case <-joined:
+				case <-time.After(2 * time.Second):
+					t.Error("a follower never joined the round")
+				}
+			}
+		}
+
+		*v++
+
+		return *v, nil
+	}
+
+	const callers = 4
+
+	results := make(chan error, callers)
+
+	for range callers {
+		go func() {
+			_, err := group.DoBorrowedMut(context.Background(), "refresh", state, work)
+			results <- err
+		}()
+	}
+
+	<-started
+
+	for range callers {
+		if err := <-results; err != nil {
+			t.Fatalf("DoBorrowedMut = %v — a call conflicted instead of deduplicating", err)
+		}
+	}
+
+	if got := runs.Load(); got != 1 {
+		t.Fatalf("callback ran %d times, want exactly once", got)
+	}
+
+	v, _ := state.View(func(v int) (int, error) { return v, nil })
+
+	if v != 1 {
+		t.Fatalf("state = %d, want 1 (one mutation, no lost updates)", v)
+	}
+}
+
+// A follower whose owner was released while joining leaves the round and
+// reports it, instead of borrowing or waiting on work for a dead owner.
+func TestDoBorrowedFollowerOfReleasedOwner(t *testing.T) {
+	group, err := dedupe.New[string, int]()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	state := ownership.Own(1)
+
+	started := make(chan struct{})
+
+	release := make(chan struct{})
+
+	go func() {
+		_, _ = group.DoBorrowed(context.Background(), "k", state, func(context.Context, int) (int, error) {
+			close(started)
+			<-release
+
+			return 1, nil
+		})
+	}()
+
+	<-started // the leader holds the read borrow and the round is live
+
+	dying := ownership.Own(2)
+
+	if err := dying.Release(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := group.DoBorrowed(context.Background(), "k", dying, func(context.Context, int) (int, error) {
+		t.Error("a follower reached the callback of a round behind a released owner")
+
+		return 0, nil
+	}); !errors.Is(err, ownership.ErrReleased) {
+		t.Fatalf("follower of a released owner = %v, want ErrReleased", err)
+	}
+
+	close(release)
 }

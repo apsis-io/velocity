@@ -119,6 +119,7 @@ const (
 	ownershipPath = "github.com/apsis-io/velocity/ownership"
 	poolPath      = "github.com/apsis-io/velocity/pool"
 	asyncPath     = "github.com/apsis-io/velocity/async"
+	dedupePath    = "github.com/apsis-io/velocity/dedupe"
 )
 
 // acquirers maps package path to the receiver type (empty for a function)
@@ -141,6 +142,9 @@ var acquirers = map[string]map[string][]string{
 		"Mutex":     {"Lock", "LockTimeout", "TryLock"},
 		"RWMutex":   {"Lock", "TryLock", "RLock", "TryRLock"},
 	},
+	dedupePath: {
+		"Group": {"DoShared"},
+	},
 }
 
 func run(pass *analysis.Pass) (any, error) {
@@ -149,7 +153,7 @@ func run(pass *analysis.Pass) (any, error) {
 	// its acquirers to everything downstream.
 	marked := exportMarkers(pass)
 
-	if !marked && !imports(pass.Pkg, ownershipPath) && !imports(pass.Pkg, poolPath) && !imports(pass.Pkg, asyncPath) {
+	if !marked && !imports(pass.Pkg, ownershipPath) && !imports(pass.Pkg, poolPath) && !imports(pass.Pkg, asyncPath) && !imports(pass.Pkg, dedupePath) {
 		return nil, nil
 	}
 

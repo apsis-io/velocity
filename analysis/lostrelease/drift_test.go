@@ -68,7 +68,7 @@ func TestAcquirerTableHasNotDrifted(t *testing.T) {
 	// checks the table against a real release rather than hand-written stubs.
 	cfg := &packages.Config{Mode: packages.NeedName | packages.NeedTypes, Dir: dir}
 
-	pkgs, err := packages.Load(cfg, ownershipPath, poolPath, asyncPath)
+	pkgs, err := packages.Load(cfg, ownershipPath, poolPath, asyncPath, dedupePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,8 +97,8 @@ func TestAcquirerTableHasNotDrifted(t *testing.T) {
 		checkPackage(t, pkg, seen)
 	}
 
-	if loaded != 3 {
-		t.Fatalf("loaded %d of 3 velocity packages; the check proves nothing if they did not load", loaded)
+	if loaded != 4 {
+		t.Fatalf("loaded %d of 4 velocity packages; the check proves nothing if they did not load", loaded)
 	}
 	// A green result here means nothing unless the scan actually found
 	// releasable returns. Both halves of the table must be reachable.
@@ -137,6 +137,8 @@ func shortName(path string) string {
 		return "pool"
 	case asyncPath:
 		return "async"
+	case dedupePath:
+		return "dedupe"
 	}
 
 	return path

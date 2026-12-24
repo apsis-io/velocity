@@ -11,6 +11,7 @@ import (
 	"github.com/apsis-io/velocity/dedupe"
 	"github.com/apsis-io/velocity/ownership"
 	"github.com/apsis-io/velocity/traits"
+	"runtime"
 )
 
 func newGroup(t *testing.T, opts ...dedupe.Option[string, int]) *dedupe.Group[string, int] {
@@ -474,4 +475,223 @@ func TestMustPanicsOnlyOnError(t *testing.T) {
 	}()
 
 	dedupe.Must(dedupe.New[string, int](dedupe.WithSharded[string, int](0)))
+}
+
+// A batch whose join loop fails mid-way used to strand its own leader keys
+// forever: the rollback called leave, but leave's completion is the running
+// goroutine's job — and for a batch leader, runBatch had not been started
+// yet. The key sat in the backend with an open done channel, and every later
+// caller on it hung in awaitRetired until the process ended. A canceled
+// context reached the same wedge, because DoBatch alone among the entry
+// points did not refuse a dead context at the door.
+func TestDoBatchRollbackDoesNotWedgeLeaderKeys(t *testing.T) {
+	group, err := dedupe.New[string, int]()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A foreign round on k1: started, then abandoned by its caller's cancel,
+	// still running, key still registered with done open.
+	foreignCtx, foreignCancel := context.WithCancel(context.Background())
+
+	entered := make(chan struct{})
+
+	release := make(chan struct{})
+
+	go func() {
+		_, _ = group.Do(foreignCtx, "k1", func(context.Context) (int, error) {
+			close(entered)
+			<-release
+
+			return 9, nil
+		})
+	}()
+
+	<-entered
+	foreignCancel()
+
+	time.Sleep(20 * time.Millisecond) // the caller's leave marks the round abandoned
+
+	// The batch: k0 becomes this call's leader, k1 hits the abandoned round
+	// and its wait dies on the batch's own deadline while the foreign round
+	// is still running — the join-loop failure the rollback exists for.
+	batchCtx, batchCancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer batchCancel()
+
+	results := group.DoBatch(batchCtx, []string{"k0", "k1"}, func(context.Context, []string) (map[string]int, error) {
+		return map[string]int{"k0": 1, "k1": 2}, nil
+	})
+
+	for _, key := range []string{"k0", "k1"} {
+		if got := results[key]; got.Err == nil {
+			t.Fatalf("key %q reported success %+v, want the joining cause", key, got)
+		}
+	}
+
+	// The wedge this test exists for: k0 must be reusable. The old rollback
+	// left it registered with done open, so this Do hung forever.
+
+	reusable := make(chan error, 1)
+
+	go func() {
+		_, err := group.Do(context.Background(), "k0", func(context.Context) (int, error) { return 7, nil })
+		reusable <- err
+	}()
+
+	select {
+	case err := <-reusable:
+		if err != nil {
+			t.Fatalf("fresh round on the rolled-back key = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("k0 wedged in the backend after the batch rollback")
+	}
+
+	close(release)
+}
+
+// A canceled context is refused at the door, like every other entry point,
+// leaving nothing behind to wedge.
+func TestDoBatchRefusesCanceledContext(t *testing.T) {
+	group, err := dedupe.New[string, int]()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	cause := errors.New("the reason")
+
+	ctx2, cancel2 := context.WithCancelCause(context.Background())
+	cancel2(cause)
+
+	defer cancel2(nil)
+
+	results := group.DoBatch(ctx, []string{"a", "b"}, func(context.Context, []string) (map[string]int, error) {
+		return map[string]int{"a": 1}, nil
+	})
+
+	for _, key := range []string{"a", "b"} {
+		if !errors.Is(results[key].Err, context.Canceled) {
+			t.Fatalf("key %q = %v, want context.Canceled", key, results[key].Err)
+		}
+	}
+
+	results = group.DoBatch(ctx2, []string{"a"}, func(context.Context, []string) (map[string]int, error) {
+		return map[string]int{"a": 1}, nil
+	})
+
+	if !errors.Is(results["a"].Err, cause) {
+		t.Fatalf("key a = %v, want the context's cause", results["a"].Err)
+	}
+
+	if _, err := group.Do(context.Background(), "a", func(context.Context) (int, error) { return 1, nil }); err != nil {
+		t.Fatalf("fresh round after the refused batch = %v", err)
+	}
+}
+
+// A callback ending through runtime.Goexit — t.Fatal in a test mock — must
+// not complete the batch as a nil-error success with zero values for every
+// key: the exit is reported, the way the single-key run reports it.
+func TestDoBatchGoexitReportsErrCallbackExit(t *testing.T) {
+	group, err := dedupe.New[string, int]()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	results := group.DoBatch(context.Background(), []string{"a", "b"}, func(context.Context, []string) (map[string]int, error) {
+		runtime.Goexit()
+		return map[string]int{"a": 1, "b": 2}, nil
+	})
+
+	for _, key := range []string{"a", "b"} {
+		if !errors.Is(results[key].Err, traits.ErrCallbackExit) {
+			t.Fatalf("key %q = %+v, want ErrCallbackExit", key, results[key])
+		}
+	}
+
+	if _, err := group.Do(context.Background(), "a", func(context.Context) (int, error) { return 1, nil }); err != nil {
+		t.Fatalf("fresh round after the exited batch = %v", err)
+	}
+}
+
+// A panic out of wait for one key must not strand the rounds of the keys the
+// loop never reached: their seats are left by the unwind, so an abandoned
+// round behind one of them is canceled as nobody's business instead of
+// running to completion with no one waiting for it.
+func TestDoBatchPanicLeavesTheRemainingKeys(t *testing.T) {
+	group, err := dedupe.New[string, int]()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A foreign round on "boom" whose callback panics; the batch joins it as
+	// a follower and re-panics the panic out of wait — where this test's
+	// recover catches it. The foreign caller's own goroutine re-panics just
+	// the same, so it carries its own guard.
+	go func() {
+		defer func() { _ = recover() }()
+
+		_, _ = group.Do(context.Background(), "boom", func(context.Context) (int, error) {
+			time.Sleep(50 * time.Millisecond)
+			panic("round goes boom")
+		})
+	}()
+
+	time.Sleep(10 * time.Millisecond)
+
+	// A foreign round on "slow" whose caller abandons it: its work only ends
+	// when every waiter has left, so the callback holds the round open until
+	// the test is done — completing on the cancel itself would unregister
+	// the key before the batch ever joined it.
+	slowCanceled := make(chan struct{})
+
+	holdOpen := make(chan struct{})
+
+	defer close(holdOpen)
+
+	foreignCtx, foreignCancel := context.WithCancel(context.Background())
+	defer foreignCancel()
+
+	go func() {
+		_, _ = group.Do(foreignCtx, "slow", func(ctx context.Context) (int, error) {
+			<-ctx.Done()
+			close(slowCanceled)
+			<-holdOpen
+
+			return 0, context.Cause(ctx)
+		})
+	}()
+
+	time.Sleep(10 * time.Millisecond)
+	foreignCancel()
+
+	called := false
+
+	func() {
+		defer func() { _ = recover() }()
+
+		results := group.DoBatch(context.Background(), []string{"boom", "slow"}, func(_ context.Context, keys []string) (map[string]int, error) {
+			if slices.Contains(keys, "slow") {
+				called = true
+			}
+
+			return map[string]int{}, nil
+		})
+
+		if results["boom"].Err == nil {
+			t.Error("the panicking round reported success")
+		}
+	}()
+
+	select {
+	case <-slowCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the abandoned round behind an unreached key was never canceled")
+	}
+
+	if called {
+		t.Fatal("the batch fn ran for keys the panic already doomed")
+	}
 }
