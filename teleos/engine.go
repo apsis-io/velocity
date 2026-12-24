@@ -13,7 +13,11 @@ import (
 type Status int
 
 const (
-	// Converged: every invariant in the plan is satisfied.
+	// Converged: every invariant in the plan is satisfied. Terminal until
+	// Reset: an Engine runs one convergence episode, and after Converged
+	// every Step returns the same report without re-evaluating — a daemon
+	// that keeps watching belongs in converge, which calls Reset and starts
+	// the next episode, or must Reset itself.
 	Converged Status = iota
 
 	// Frontier: an invariant is unsatisfied; Report.Want holds the effects to
@@ -63,10 +67,9 @@ type Report[S, E any] struct {
 	// when converged.
 	Frontier int
 
-	// Stage is the name of the unsatisfied invariant, when Config.Names is
-	// set; empty otherwise and at convergence. While the frontier is open,
-	// Names[:Frontier] is what has already converged; at convergence
-	// (Frontier -1) every stage is.
+	// Stage is the name of the unsatisfied invariant — the Plan stage's Name
+	// — empty for an anonymous stage. A terminal report that names a
+	// frontier names its stage too.
 	Stage string
 
 	// Want holds the effects to apply. It is nil for every status except
@@ -179,9 +182,17 @@ func New[S, E any](cfg Config[S, E]) (*Engine[S, E], error) {
 // observes reality into S, applies Report.Want through its executor, observes
 // again, and calls again. The engine never touches the world itself.
 //
-// Once a terminal status is reached, every Step returns the same report
-// without re-evaluating — a diagnosis does not un-make itself because the
-// daemon kept polling. Reset clears it.
+// Once a terminal status is reached — Converged included — every Step returns
+// the same report without re-evaluating: a diagnosis does not un-make itself
+// because the daemon kept polling, and convergence ends the episode. Reset
+// clears it. A raw
+//
+//	for obs := range watch {
+//	    eng.Step(obs) // wrong: blind to every drift after the first Converged
+//	}
+//
+// is not the daemon shape; teleos/converge is, because it Resets after a
+// Converged report and starts the next episode on the next wake.
 func (e *Engine[S, E]) Step(state S) Report[S, E] {
 	if e.terminal != nil {
 		return *e.terminal
@@ -233,14 +244,21 @@ func (e *Engine[S, E]) Step(state S) Report[S, E] {
 	}
 
 	// Oscillation first: it is the sharper diagnosis, and it fires on a
-	// signature from two passes back — A-B-A — because an immediately
+	// signature from two effect passes back — A-B-A — because an immediately
 	// repeated signature is the healthy case. Reality takes passes to catch
 	// up: a unit that is activating re-opens its invariant and re-emits the
 	// same effect, and that is convergence working, not fighting. The third
 	// clause is what tells those apart: a signature that also matches the
 	// immediately previous pass is a repeat, not a return.
+	//
+	// A hold pass — one waiting out an asynchronous transition, wanting no
+	// effects — never enters the window, on either side: its signature is the
+	// bare frontier, which would both manufacture an Oscillating out of
+	// frontiers that merely bounced while nothing was applied, and hide a
+	// real A-B-A straddled by holds. The stall detector below makes the same
+	// choice for the same reason.
 	sig := e.signature(frontier, want)
-	if e.cfg.EffectKey != nil && sig != "" && sig == e.sigBack && sig != e.sigPrev {
+	if len(want) > 0 && e.cfg.EffectKey != nil && sig == e.sigBack && sig != e.sigPrev {
 		return e.halt(Report[S, E]{
 			Status:   Oscillating,
 			Frontier: frontier,
@@ -249,8 +267,10 @@ func (e *Engine[S, E]) Step(state S) Report[S, E] {
 		})
 	}
 
-	e.sigBack = e.sigPrev
-	e.sigPrev = sig
+	if len(want) > 0 {
+		e.sigBack = e.sigPrev
+		e.sigPrev = sig
+	}
 
 	// A stall is the opposite failure: the same frontier, effects emitted,
 	// and an observation that does not move. Something the plan cannot see is
