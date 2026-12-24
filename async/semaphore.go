@@ -152,6 +152,10 @@ func (m *Mutex) Lock(ctx context.Context) (*Permit, error) {
 		return nil, &TaskError{Index: -1, Cause: ErrNilReceiver}
 	}
 
+	if ctx == nil {
+		return nil, &TaskError{Index: -1, Cause: ErrNilContext}
+	}
+
 	if err := m.mu.LockContext(ctx); err != nil {
 		return nil, err
 	}
@@ -167,6 +171,10 @@ func (m *Mutex) Lock(ctx context.Context) (*Permit, error) {
 func (m *Mutex) LockTimeout(ctx context.Context, timeout time.Duration) (*Permit, error) {
 	if m == nil {
 		return nil, &TaskError{Index: -1, Cause: ErrNilReceiver}
+	}
+
+	if ctx == nil {
+		return nil, &TaskError{Index: -1, Cause: ErrNilContext}
 	}
 
 	if err := m.mu.LockTimeout(ctx, timeout); err != nil {

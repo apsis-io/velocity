@@ -72,8 +72,13 @@ func (wg *WaitGroup) Wait() {
 	_ = wg.waitSlow(context.Background())
 }
 
-// WaitContext blocks until the WaitGroup counter is zero or ctx is done.
+// WaitContext blocks until the WaitGroup counter is zero or ctx is done. A nil
+// ctx returns ErrNilContext.
 func (wg *WaitGroup) WaitContext(ctx context.Context) error {
+	if ctx == nil {
+		return ErrNilContext
+	}
+
 	if wg.state.Load()>>32 == 0 {
 		return nil
 	}

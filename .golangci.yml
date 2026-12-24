@@ -48,4 +48,4 @@ linters:
       # thing doing the work.
       - linters: [staticcheck]
         text: 'SA1012'
-        path: '(async/errgroup_test|resilience/until_test|ownership/async_test)\.go' 
+        path: '(async/errgroup_test|async/semaphore_test|nexty/nilctx_test|resilience/until_test|ownership/async_test)\.go' 

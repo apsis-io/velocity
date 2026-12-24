@@ -160,8 +160,13 @@ func (nm *NamedMutex) TryLock(name string) bool {
 // timeout or until ctx is done. It returns nil once acquired,
 // context.Cause(ctx) if ctx is done, or context.DeadlineExceeded if timeout
 // expires first. If ctx is already done, LockTimeout does not try to acquire;
-// otherwise a non-positive timeout makes a single nonblocking attempt.
+// otherwise a non-positive timeout makes a single nonblocking attempt. A nil
+// ctx returns ErrNilContext.
 func (nm *NamedMutex) LockTimeout(ctx context.Context, name string, timeout time.Duration) error {
+	if ctx == nil {
+		return ErrNilContext
+	}
+
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}
@@ -189,8 +194,12 @@ func (nm *NamedMutex) LockTimeout(ctx context.Context, name string, timeout time
 // LockContext acquires the named lock, blocking until it is available or ctx
 // is done. It returns nil once the lock is acquired, or context.Cause(ctx)
 // without acquiring it. If ctx is already done, LockContext does not try to
-// acquire.
+// acquire. A nil ctx returns ErrNilContext.
 func (nm *NamedMutex) LockContext(ctx context.Context, name string) error {
+	if ctx == nil {
+		return ErrNilContext
+	}
+
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}

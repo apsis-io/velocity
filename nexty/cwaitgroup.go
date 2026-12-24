@@ -70,8 +70,12 @@ func (cwg *ControlWaitGroup) do(userFunc func()) bool {
 // DoContext is like Do, but stops waiting for a slot when ctx is done. It
 // returns nil once userFunc has been started, ErrAborted if the group was
 // aborted first, or context.Cause(ctx). If ctx is already done, DoContext does
-// not start userFunc.
+// not start userFunc. A nil ctx returns ErrNilContext.
 func (cwg *ControlWaitGroup) DoContext(ctx context.Context, userFunc func()) error {
+	if ctx == nil {
+		return ErrNilContext
+	}
+
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}
@@ -253,6 +257,10 @@ func (cwg *ControlWaitGroup) Wait() {
 // WaitContext is like Wait, but stops waiting when ctx is done. It returns
 // nil once the group is idle, or context.Cause(ctx) if ctx is done first.
 func (cwg *ControlWaitGroup) WaitContext(ctx context.Context) error {
+	if ctx == nil {
+		return ErrNilContext
+	}
+
 	if s := cwg.state.Load(); s>>cwgShift == 0 && s&cwgQueued == 0 {
 		return nil
 	}

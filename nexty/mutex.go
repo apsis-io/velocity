@@ -2,9 +2,14 @@ package nexty
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"time"
 )
+
+// ErrNilContext is returned by every context-taking acquisition when ctx is
+// nil, rather than panicking inside it.
+var ErrNilContext = errors.New("nexty: nil context")
 
 // lockState is the core of TryMutex, NamedMutex, and Semaphore. One atomic
 // word holds the number of held permits and the wait-queue flags; a mutex is a
@@ -99,8 +104,11 @@ func (l *lockState) tryLock() bool {
 	return s <= stateQueued && l.state.CompareAndSwap(s, s+stateUnit)
 }
 
+// cancelErr reports why a bounded acquisition that made its attempt did not
+// get the permit: the context's own cause, or the deadline. Every caller has
+// already rejected a nil ctx at its entry.
 func cancelErr(ctx context.Context) error {
-	if ctx != nil && ctx.Err() != nil {
+	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}
 
@@ -108,11 +116,19 @@ func cancelErr(ctx context.Context) error {
 }
 
 func (l *lockState) lockTimeout(ctx context.Context, timeout time.Duration) error {
+	if ctx == nil {
+		return ErrNilContext
+	}
+
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}
 
-	if l.state.CompareAndSwap(0, stateUnit) {
+	// The fast-path CAS sits behind the timeout check so a non-positive
+	// timeout is uniformly one nonblocking attempt — the same contract
+	// Semaphore.AcquireTimeout states — rather than a CAS that takes a free
+	// lock even on an expired budget.
+	if timeout > 0 && l.state.CompareAndSwap(0, stateUnit) {
 		return nil
 	}
 
@@ -121,7 +137,19 @@ func (l *lockState) lockTimeout(ctx context.Context, timeout time.Duration) erro
 
 //go:noinline
 func (l *lockState) lockTimeoutSlow(ctx context.Context, timeout time.Duration) error {
-	if timeout > 0 && l.acquireSlow(1, timeout, ctx) == acquired {
+	if timeout <= 0 {
+		// One nonblocking attempt. tryLock, not a bare CAS on the empty word:
+		// a free permit under a merely-waiting queued flag is takeable, and
+		// failing it here would report DeadlineExceeded for a lock TryLock
+		// wins.
+		if l.tryLock() {
+			return nil
+		}
+
+		return cancelErr(ctx)
+	}
+
+	if l.acquireSlow(1, timeout, ctx) == acquired {
 		return nil
 	}
 
@@ -129,6 +157,10 @@ func (l *lockState) lockTimeoutSlow(ctx context.Context, timeout time.Duration) 
 }
 
 func (l *lockState) lockContext(ctx context.Context) error {
+	if ctx == nil {
+		return ErrNilContext
+	}
+
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}

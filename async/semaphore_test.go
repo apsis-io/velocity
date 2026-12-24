@@ -179,3 +179,20 @@ func TestMutexZeroValueAndTimeout(t *testing.T) {
 		t.Fatalf("AcquireTimeout while full = %v, want DeadlineExceeded", err)
 	}
 }
+
+// async.Mutex inlines a nexty.Mutex, whose context-taking paths would panic
+// inside a nil ctx.Err; the guard must sit on this side of the delegation,
+// reporting this package's sentinel the way async.RWMutex does.
+func TestMutexNilContextRejected(t *testing.T) {
+	var mu async.Mutex
+
+	//lint:ignore SA1012 a nil context is exactly what is under test
+	if _, err := mu.Lock(nil); !errors.Is(err, async.ErrNilContext) {
+		t.Errorf("Mutex.Lock(nil) = %v", err)
+	}
+
+	//lint:ignore SA1012 a nil context is exactly what is under test
+	if _, err := mu.LockTimeout(nil, time.Second); !errors.Is(err, async.ErrNilContext) {
+		t.Errorf("Mutex.LockTimeout(nil) = %v", err)
+	}
+}

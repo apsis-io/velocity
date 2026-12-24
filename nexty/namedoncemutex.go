@@ -47,8 +47,13 @@ func (om *OnceMutex) lockSlow() bool {
 // (true, nil) if the caller must perform the operation and then call Unlock,
 // (false, nil) once another caller's operation has completed, or
 // (false, context.Cause(ctx)) if ctx is done first. A done ctx never starts the
-// operation, but an already completed operation is reported as such.
+// operation, but an already completed operation is reported as such. A nil
+// ctx returns ErrNilContext.
 func (om *OnceMutex) LockContext(ctx context.Context) (bool, error) {
+	if ctx == nil {
+		return false, ErrNilContext
+	}
+
 	if om.state.Load() == onceDone {
 		return false, nil
 	}
@@ -310,8 +315,13 @@ func (nom *NamedOnceMutex) Lock(key any) bool {
 // LockContext is like Lock, but stops waiting when ctx is done. It returns
 // (true, nil) if the caller must perform the operation and then call Unlock,
 // (false, nil) once the operation in progress has completed, or
-// (false, context.Cause(ctx)) if ctx is done first. A done ctx never starts an operation.
+// (false, context.Cause(ctx)) if ctx is done first. A done ctx never starts an
+// operation, and a nil ctx returns ErrNilContext.
 func (nom *NamedOnceMutex) LockContext(ctx context.Context, key any) (bool, error) {
+	if ctx == nil {
+		return false, ErrNilContext
+	}
+
 	if ctx.Err() != nil {
 		return false, context.Cause(ctx)
 	}

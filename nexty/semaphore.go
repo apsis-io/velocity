@@ -93,8 +93,13 @@ func (s *Semaphore) TryAcquire() bool { return s.lock.tryAcquire(s.limit) }
 // d or until ctx is done. It returns nil once a slot is acquired,
 // context.Cause(ctx) if ctx is done, or context.DeadlineExceeded if d expires
 // first. If ctx is already done, AcquireTimeout does not try to acquire;
-// otherwise a non-positive duration makes a single nonblocking attempt.
+// otherwise a non-positive duration makes a single nonblocking attempt. A nil
+// ctx returns ErrNilContext.
 func (s *Semaphore) AcquireTimeout(ctx context.Context, d time.Duration) error {
+	if ctx == nil {
+		return ErrNilContext
+	}
+
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}
@@ -109,7 +114,12 @@ func (s *Semaphore) AcquireTimeout(ctx context.Context, d time.Duration) error {
 // AcquireContext acquires a slot, blocking until one is available or ctx is
 // done. It returns nil once a slot is acquired, or context.Cause(ctx) without
 // acquiring one. If ctx is already done, AcquireContext does not try to acquire.
+// A nil ctx returns ErrNilContext.
 func (s *Semaphore) AcquireContext(ctx context.Context) error {
+	if ctx == nil {
+		return ErrNilContext
+	}
+
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}
