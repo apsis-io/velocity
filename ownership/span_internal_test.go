@@ -345,3 +345,66 @@ func TestSpanTargetSlotsRejectSpanLevelOptions(t *testing.T) {
 		t.Errorf("read-slot WithMark = %v, want ErrInvalidConfig", err)
 	}
 }
+
+// busy stays true through the drain: while episode 1's entries are still out
+// behind a lagging in-flight Update, a second Run on the same span must see
+// the episode as live and refuse, not set held back up and share inFlight
+// and the composition with a finishing episode.
+func TestSpanStaysBusyThroughDrain(t *testing.T) {
+	t.Parallel()
+
+	o := Own(1)
+
+	s := NewSpan()
+	w := SpanWriteOwner(s, o)
+
+	var (
+		entered  = make(chan struct{})
+		release  = make(chan struct{})
+		finished atomic.Bool
+	)
+
+	errCh := make(chan error, 1)
+
+	go func() {
+		errCh <- s.Run(context.Background(), func() error {
+			go func() {
+				_ = w.WithWrite(func(*int) error {
+					close(entered)
+					<-release
+					finished.Store(true)
+
+					return nil
+				})
+			}()
+
+			<-entered
+
+			return nil
+		})
+	}()
+
+	<-entered // episode 1 is parked in the drain behind the lagging Update
+
+	err := s.Run(context.Background(), func() error {
+		t.Error("a second episode ran while the first was still draining")
+		return nil
+	})
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("second Run during a drain = %v, want ErrConflict", err)
+	}
+
+	close(release)
+
+	if err := <-errCh; err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	if !finished.Load() {
+		t.Fatal("Run returned while the lagging Update was still running")
+	}
+
+	if err := s.Run(context.Background(), func() error { return nil }); err != nil {
+		t.Fatalf("span wedged after the drain: %v", err)
+	}
+}

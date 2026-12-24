@@ -1840,8 +1840,13 @@ type SpanRead[T any] struct {
 // releasing them afterwards safe.
 func (s *Span) drainInFlight() {
 	s.mu.Lock()
+
+	// held drops first: no new Update or Project may enter. busy stays true
+	// until the very end — a second Run or Acquire on this span must see the
+	// episode as live for as long as the entries are out, or it would walk
+	// past the guard while the drain is parked, set held back up, and share
+	// inFlight and the composition with an episode that has not finished.
 	s.held = false
-	s.busy = false
 
 	for s.inFlight != 0 {
 		if !s.draining {
@@ -1857,6 +1862,7 @@ func (s *Span) drainInFlight() {
 		s.mu.Lock()
 	}
 
+	s.busy = false
 	s.mu.Unlock()
 }
 
