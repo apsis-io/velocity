@@ -88,3 +88,49 @@ bench:
 
 bench-compare count="5":
     go -C benchmarks test ./... -run '^$' -bench . -benchmem -count={{count}}
+
+# Step the whole module set to VERSION (vX.Y.Z) and push everything. The
+# order is for_llm.md §6: the root tag goes out first, because GOPROXY=direct
+# resolves the nested go.mod bumps against origin — then one bump commit
+# carries the nested go.mods, and the three nested module tags land on it.
+# SUMMARY, when given, becomes the tail of the annotated tag messages, the
+# way v0.20.0's tag names what it shipped.
+step VERSION SUMMARY="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    ver="{{VERSION}}"
+    msg="$ver${SUMMARY:+: $SUMMARY}"
+    [[ "$ver" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "VERSION must be vX.Y.Z, got: $ver" >&2; exit 1; }
+    [[ -z "$(git status --porcelain)" ]] || { echo "working tree not clean — commit first" >&2; exit 1; }
+    git fetch -q origin
+    [[ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ]] || { echo "HEAD is not origin/main — push commits first" >&2; exit 1; }
+    for tag in "$ver" "analysis/$ver" "teleos/$ver" "failsafeown/$ver"; do
+        [[ -z "$(git tag -l "$tag")" ]] || { echo "tag $tag already exists" >&2; exit 1; }
+    done
+
+    # 1. Root tag first, pushed immediately: the bumps below resolve against
+    #    it through GOPROXY=direct.
+    git tag -a "$ver" -m "$msg"
+    git push origin "$ver"
+
+    # 2. Bump every nested module that requires velocity onto the fresh tag.
+    #    analysis does not require velocity (it only ships the analyzer), so
+    #    it is tagged without being bumped.
+    for mod in teleos failsafeown benchmarks; do
+        (cd "$mod" && GOPROXY=direct go get github.com/apsis-io/velocity@"$ver" && go mod tidy)
+    done
+
+    # 3. Verify before anything else is published.
+    go build ./...
+    go test ./... -count=1
+    go -C teleos test ./... -count=1
+    go -C failsafeown test ./... -count=1
+    go -C benchmarks vet ./...
+
+    # 4. One bump commit, three nested tags, everything pushed.
+    git add teleos/go.mod teleos/go.sum failsafeown/go.mod failsafeown/go.sum benchmarks/go.mod benchmarks/go.sum
+    git commit -m "chore(teleos,failsafeown,benchmarks): bump velocity to $ver"
+    for mod in analysis teleos failsafeown; do
+        git tag -a "$mod/$ver" -m "$msg"
+    done
+    git push origin main "analysis/$ver" "teleos/$ver" "failsafeown/$ver"

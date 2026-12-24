@@ -121,7 +121,7 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 
 ### `async`
 
-- `r, err := async.New(async.Limited(n), async.WithHooks(hooks))` (or `async.Must(...)`; `async.Unlimited`).
+- `r, err := async.New(async.Limited(n), async.WithHooks(hooks))` (or `async.Must(async.New(...))`; `async.Unlimited`).
 - `r.Map[T, R](ctx, items []T, fn func(context.Context, T) (R, error)) ([]R, error)` — inspect per-item errors with `async.Failures(err) []*ItemError`.
 - `r.ForEach[T](ctx, items []T, fn func(context.Context, T) error) error` / `r.ForEachFuncs(ctx, fns ...func(context.Context) error) error`
 - `Task[T]` is `struct{ Label string; Run func(context.Context) (T, error) }` (or `async.Named[T](label, run)`):
@@ -146,7 +146,7 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 
 ### `pool`
 
-- `p, err := pool.New(pool.Config[T]{New func(context.Context) (T, error), Close func(T) error, Max int, Hooks})` (or `pool.Must`) — `Config` has no `Reset`/`Validate` fields; a resource that comes back broken is replaced by `c.Discard()`.
+- `p, err := pool.New(pool.Config[T]{New func(context.Context) (T, error), Close func(T) error, Max int, Hooks})` (or `pool.Must(pool.New(cfg))`) — `Config` has no `Reset`/`Validate` fields; a resource that comes back broken is replaced by `c.Discard()`.
 - `pool.Use[T, R](ctx, p, fn) (R, error)` / `p.Use[R](ctx, fn) (R, error)` / `p.With(ctx, fn) error`.
 - `c, err := p.Get(ctx)` (`//velocity:acquires`) → `c.Value()`, `c.Release()`, `c.Discard()`, `c.Move()`, `c.Close()`.
 - `p.Stats()` (`Stats.ReuseRate() float64`), `p.Close()`.
@@ -252,7 +252,7 @@ Zero-dependency observability: W3C trace-context spans and Prometheus-style metr
 
 ```go
 scope := ownership.NewScope()
-defer scope.Close()
+defer func() { _ = scope.Close() }()
 
 checkout, err := bufPool.Get(ctx)
 if err != nil {
@@ -302,11 +302,12 @@ world, err := ownership.NewShardMap[ChunkPos, Chunk](
 if err != nil {
     return err
 }
-defer world.Close()
+defer func() { _ = world.Close() }()
 
 if err := world.WithWriteAndMark(ctx, pos, StageTerrain, genTerrain); err != nil {
     return err
 }
+
 if err := world.WithSpanWrite(ctx, footprint, placeBuilding,
     ownership.WithNeed(StageTerrain),
     ownership.WithMark(StageBuildings),
@@ -323,4 +324,4 @@ if err := world.WithSpanWrite(ctx, footprint, placeBuilding,
 - **Style**: `gofmt` + `golangci-lint` (`wsl_v5` whitespace rules configured in `.golangci.yml`). Always run `just wsl` (or `golangci-lint run --fix ./...`) before committing.
 - **Full check**: `just check` runs `fmt`, `vet` (`GOTOOLCHAIN=go1.27.1` for `staticcheck`), `wsl`, `lint` (`velocityvet`), `test`, `analysis`, `race`, `debug` (`-tags=velocitydebug -race`), and `examples`.
 - **Extra `nexty` CI checks**: `go test -tags=nexty_spin -race -shuffle=on ./nexty/...` and `GOARCH=386 go test -shuffle=on ./nexty/...`.
-- **Submodule release order**: all released modules share the same version `vX.Y.Z` — tag & push root `vX.Y.Z` first, then bump `teleos` and `failsafeown` via `GOPROXY=direct go get github.com/apsis-io/velocity@vX.Y.Z && go mod tidy`, verify, commit, and tag `analysis/vX.Y.Z`, `teleos/vX.Y.Z`, and `failsafeown/vX.Y.Z`.
+- **Submodule release order**: all released modules share the same version `vX.Y.Z`. `just step vX.Y.Z ["summary"]` does the whole sequence and pushes: tag & push root `vX.Y.Z` first (nested bumps resolve it via `GOPROXY=direct`), then bump the nested `go.mod`s that require velocity (`teleos`, `failsafeown`, `benchmarks` — `analysis` doesn't require velocity and is only tagged), verify build + tests, land one bump commit, and tag `analysis/vX.Y.Z`, `teleos/vX.Y.Z`, `failsafeown/vX.Y.Z`. The §5 recipes are pinned by `for_llm_test.go` and the `recipes` package — a release cannot ship a recipe that does not compile, fails `velocityvet`, or drifted from the markdown.
