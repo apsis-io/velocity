@@ -9,5 +9,5 @@ import (
 )
 
 func TestAnalyzer(t *testing.T) {
-	analysistest.Run(t, analysistest.TestData(), lostrelease.Analyzer, "a")
+	analysistest.Run(t, analysistest.TestData(), lostrelease.Analyzer, "a", "onlyuser")
 }

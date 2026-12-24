@@ -153,7 +153,7 @@ func run(pass *analysis.Pass) (any, error) {
 	// its acquirers to everything downstream.
 	marked := exportMarkers(pass)
 
-	if !marked && !imports(pass.Pkg, ownershipPath) && !imports(pass.Pkg, poolPath) && !imports(pass.Pkg, asyncPath) && !imports(pass.Pkg, dedupePath) {
+	if !marked && !imports(pass.Pkg, ownershipPath) && !imports(pass.Pkg, poolPath) && !imports(pass.Pkg, asyncPath) && !imports(pass.Pkg, dedupePath) && !anyImportAcquires(pass) {
 		return nil, nil
 	}
 
@@ -163,6 +163,21 @@ func run(pass *analysis.Pass) (any, error) {
 	})
 
 	return nil, nil
+}
+
+// anyImportAcquires reports whether an imported package carries an acquires
+// fact — the marker a user wrote on their own library reaches here as a
+// package fact, and a caller that imports only their package, and none of
+// velocity's, still owes the check its walk.
+func anyImportAcquires(pass *analysis.Pass) bool {
+	for _, imp := range pass.Pkg.Imports() {
+		var fact acquires
+		if pass.ImportPackageFact(imp, &fact) && len(fact.Names) > 0 {
+			return true
+		}
+	}
+
+	return false
 }
 
 // exportMarkers publishes one package fact naming every function in this
