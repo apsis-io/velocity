@@ -1,5 +1,5 @@
-github.com/apsis-io/velocity v0.19.2 h1:F+BUrk0NwWYEjAj8fxMeZSwsv9Ch3gly8jZgCNQd3F0=
-github.com/apsis-io/velocity v0.19.2/go.mod h1:wyU9GsP2b4qUP9FrYrv/t204APsUEYmsp09q1liOCiQ=
+github.com/apsis-io/velocity v0.21.0 h1:gLnE80rl/aosFso+CEwoaTrVen8P06hYhF/wehV7z80=
+github.com/apsis-io/velocity v0.21.0/go.mod h1:5het3r9+jz+EQcu2USNu97wYOVkTE/S5hA1SlILRVNI=
 github.com/bits-and-blooms/bitset v1.30.0 h1:6hfTqCR1/asc49NZlk4RR/X+IFGcl75YlV2AvKesMCk=
 github.com/bits-and-blooms/bitset v1.30.0/go.mod h1:7hO7Gc7Pp1vODcmWvKMRA9BNmbv6a/7QIWpPxHddWR8=
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=

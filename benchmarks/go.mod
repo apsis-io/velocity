@@ -6,7 +6,7 @@ replace github.com/apsis-io/velocity => ../
 
 require (
 	github.com/aaronjan/hunch v1.1.3
-	github.com/apsis-io/velocity v0.0.0
+	github.com/apsis-io/velocity v0.21.0
 	github.com/samber/go-singleflightx v0.3.2
 	github.com/sourcegraph/conc v0.3.0
 	golang.org/x/sync v0.22.0
