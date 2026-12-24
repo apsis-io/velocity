@@ -55,6 +55,14 @@ var driftRatios = []struct {
 	denominator string // "Benchmark/Subkey"
 	ratio       float64
 }{
+	// Deliberately absent: the Map 1024 velocity-over-conc ratio. It is
+	// 1.32 on a 4-core host and 1.87 on a 2-core runner with both pools
+	// pinned to 8 workers — the two implementations have genuinely
+	// different core-scaling curves, so the ratio is shaped by the
+	// environment no matter how the arms are matched, and an environment
+	// band would be wide enough to never catch real drift. The Map row
+	// stays indicative-only in the README; velocity Map's own regression
+	// is the root module's benchmark's job.
 	{
 		name:        "Gather: velocity Unlimited over errgroup",
 		numerator:   "BenchmarkAsyncGather/velocity/unlimited",
@@ -66,12 +74,6 @@ var driftRatios = []struct {
 		numerator:   "BenchmarkAsyncGatherVelocityLimited",
 		denominator: "BenchmarkAsyncGather/velocity/unlimited",
 		ratio:       5872.0 / 4024.0,
-	},
-	{
-		name:        "Map 1024: velocity over conc",
-		numerator:   "BenchmarkAsyncMap/velocity/map/1024",
-		denominator: "BenchmarkAsyncMap/conc/iter.MapErr/1024",
-		ratio:       43599.0 / 33011.0,
 	},
 	{
 		name:        "ErrGroup: velocity over errgroup, unlimited",
