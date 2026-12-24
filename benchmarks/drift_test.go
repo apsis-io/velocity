@@ -36,32 +36,53 @@ import (
 // it later has to say why.
 const driftTolerance = 0.15
 
-// driftChecks: the published figures, transcribed from benchmarks/README.md.
-// THE CONSTANTS ARE A COPY, and the copy is the weak half: nothing here fails
-// when the README changes and this file does not. The failure mode is bounded
-// - a stale constant makes the guard compare against yesterday's table - but
-// it is real. The remedy is procedural and costs one line: any commit that
-// re-measures the table updates these constants in the same commit.
-var driftChecks = []struct {
-	benchmark string
-	subkey    string
-	nsop      float64
+// driftRatios: the published relationships between arms, transcribed from
+// benchmarks/README.md's Results tables. Ratios, not absolute nanoseconds,
+// because the guard runs wherever CI runs — a runner whose CPU differs from
+// the machine the tables were measured on would fail every absolute check
+// while the code sits still, which is the instrument lying twice.
+// Machine-independent is the point: both arms of a ratio scale together
+// with the hardware, so the ratio only moves when the CODE moves, which is
+// the drift this test exists to catch.
+//
+// THE CONSTANTS ARE A COPY, and the copy is the weak half: nothing here
+// fails when the README changes and this file does not. The remedy is
+// procedural and costs one line: any commit that re-measures the tables
+// updates these ratios in the same commit.
+var driftRatios = []struct {
+	name        string
+	numerator   string // "Benchmark/Subkey"
+	denominator string // "Benchmark/Subkey"
+	ratio       float64
 }{
-	// Names verified against the harness's own output, not against the README
-	// rows - BenchmarkAsyncGatherVelocityLimited is its own top-level
-	// benchmark, and the errgroup Gather arm's subkey is longer than the row
-	// text suggests. A name invented from the table would have matched nothing
-	// and read as drift.
-	{"BenchmarkAsyncGather", "velocity/unlimited", 4024},
-	{"BenchmarkAsyncGatherVelocityLimited", "", 5872},
-	{"BenchmarkAsyncGather", "errgroup/preallocated-source-order", 3447},
-	{"BenchmarkAsyncMap", "velocity/map/8", 4327},
-	{"BenchmarkAsyncMap", "velocity/map/1024", 43599},
-	{"BenchmarkErrGroup", "velocity/unlimited", 3610},
+	{
+		name:        "Gather: velocity Unlimited over errgroup",
+		numerator:   "BenchmarkAsyncGather/velocity/unlimited",
+		denominator: "BenchmarkAsyncGather/errgroup/preallocated-source-order",
+		ratio:       4024.0 / 3447.0,
+	},
+	{
+		name:        "Gather: Limited(4) over Unlimited",
+		numerator:   "BenchmarkAsyncGatherVelocityLimited",
+		denominator: "BenchmarkAsyncGather/velocity/unlimited",
+		ratio:       5872.0 / 4024.0,
+	},
+	{
+		name:        "Map 1024: velocity over conc",
+		numerator:   "BenchmarkAsyncMap/velocity/map/1024",
+		denominator: "BenchmarkAsyncMap/conc/iter.MapErr/1024",
+		ratio:       43599.0 / 33011.0,
+	},
+	{
+		name:        "ErrGroup: velocity over errgroup, unlimited",
+		numerator:   "BenchmarkErrGroup/velocity/unlimited",
+		denominator: "BenchmarkErrGroup/errgroup/unlimited",
+		ratio:       3610.0 / 3120.0,
+	},
 }
 
-// TestPublishedNumbersHaveNotDrifted re-runs the benchmarks the README
-// publishes and compares each median against the constant above.
+// TestPublishedNumbersHaveNotDrifted re-runs the benchmarks behind the
+// published ratios and checks each relationship against the copy above.
 //
 // Skipped under -short, and skipped when a go build of the module fails: a
 // tree that does not build produces no numbers, and instrument-broken must
@@ -75,23 +96,65 @@ func TestPublishedNumbersHaveNotDrifted(t *testing.T) {
 		t.Fatalf("the module does not build, so a drift reading would be fiction: %v\n%s", err, out)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	// One pass collects every median the ratios need; each ratio re-runs
+	// nothing.
+	medians := map[string]float64{}
+
+	unique := map[string]bool{}
+	for _, dr := range driftRatios {
+		unique[dr.numerator] = true
+		unique[dr.denominator] = true
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	for _, dc := range driftChecks {
-		t.Run(dc.benchmark+"/"+dc.subkey, func(t *testing.T) {
-			median := runBenchmarkMedian(t, ctx, dc.benchmark, dc.subkey)
+	for full := range unique {
+		benchmark, subkey := splitFullName(full)
+
+		t.Run(full, func(t *testing.T) {
+			median := runBenchmarkMedian(t, ctx, benchmark, subkey)
 			if median <= 0 {
-				t.Fatalf("no measurement came back for %s/%s - the filter matched nothing, which is instrument-broken, not a pass", dc.benchmark, dc.subkey)
+				t.Fatalf("no measurement came back for %s - the filter matched nothing, which is instrument-broken, not a pass", full)
 			}
 
-			delta := math.Abs(median-dc.nsop) / dc.nsop
-			if delta > driftTolerance {
-				t.Fatalf("%s/%s now measures %.0f ns/op against a published %.0f - %.0f%% drift, past the %.0f%% band. Re-measure (go test -bench . -benchmem -count=5) and update the README and these constants in the same commit.",
-					dc.benchmark, dc.subkey, median, dc.nsop, delta*100, driftTolerance*100)
-			}
+			medians[full] = median
 		})
 	}
+
+	for _, dr := range driftRatios {
+		num, ok := medians[dr.numerator]
+		if !ok || num <= 0 {
+			t.Errorf("no median for %s - the ratio check cannot run", dr.numerator)
+
+			continue
+		}
+
+		den, ok := medians[dr.denominator]
+		if !ok || den <= 0 {
+			t.Errorf("no median for %s - the ratio check cannot run", dr.denominator)
+
+			continue
+		}
+
+		got := num / den
+
+		delta := math.Abs(got-dr.ratio) / dr.ratio
+		if delta > driftTolerance {
+			t.Fatalf("%s: measured ratio %.3f (%.0f/%.0f) against a published %.3f - %.0f%% drift, past the %.0f%% band. Re-measure (go test -bench . -benchmem -count=5) and update the README tables and these ratios in the same commit.",
+				dr.name, got, num, den, dr.ratio, delta*100, driftTolerance*100)
+		}
+	}
+}
+
+// splitFullName splits "Benchmark/Sub/Sub" into the benchmark pattern and
+// the sub-key the median runner needs.
+func splitFullName(full string) (benchmark, subkey string) {
+	if at := strings.Index(full, "/"); at >= 0 {
+		return full[:at], full[at+1:]
+	}
+
+	return full, ""
 }
 
 // runBenchmarkMedian runs one benchmark filtered to one sub-key and returns
