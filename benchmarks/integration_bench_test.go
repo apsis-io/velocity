@@ -62,6 +62,7 @@ func BenchmarkIntegrationCacheRefresh(b *testing.B) {
 
 	b.Run("velocity/focus+dedupe+resilience", func(b *testing.B) {
 		state := focus.New[string, int]()
+
 		var group dedupe.Group[string, int]
 
 		retry := resilience.Policy{
