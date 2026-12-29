@@ -8,7 +8,8 @@
 // it directly. Timed and context-aware waits wake only the waiter that gives
 // up.
 //
-// Mutex provides an inline, zero-value-valid exclusive lock; TryMutex is the
+// Mutex provides an inline, zero-value-valid exclusive lock; RWMutex is the
+// inline, zero-value-valid reader/writer lock; TryMutex is the
 // handle-backed form whose copies share the same lock. NamedMutex keeps a lock
 // for each string name while it is held or awaited, plus at most 129 idle locks
 // for reuse, so its memory does not grow with the number of names ever locked.
