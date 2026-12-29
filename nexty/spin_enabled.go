@@ -16,3 +16,19 @@ func (l *lockState) spin() bool {
 	}
 	return false
 }
+
+func (rw *RWMutex) spinLock() bool {
+	if runtime.GOMAXPROCS(0) <= 1 {
+		return false
+	}
+
+	for range 16 {
+		if rw.TryLock() {
+			return true
+		}
+
+		spinPause()
+	}
+
+	return false
+}

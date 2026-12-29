@@ -71,17 +71,21 @@ const (
 // RLock acquires a shared read lock, blocking if a writer holds or waits for
 // the lock.
 func (rw *RWMutex) RLock() {
-	for {
-		s := rw.st.state.Load()
-		if s&(rwWriterHeld|rwWriterWaiting) != 0 {
-			rw.rLockSlow(0, nil)
-			return
-		}
-
-		if rw.st.state.CompareAndSwap(s, s+rwReaderUnit) {
-			return
-		}
+	s := rw.st.state.Add(rwReaderUnit)
+	if s&(rwWriterHeld|rwWriterWaiting) == 0 {
+		return
 	}
+
+	rw.rLockUndoAndSlow()
+}
+
+//go:noinline
+func (rw *RWMutex) rLockUndoAndSlow() {
+	if undo := rw.st.state.Add(rwNegReaderUnit); undo>>rwReaderShift == 0 && undo&rwWriterWaiting != 0 {
+		rw.rUnlockSlow()
+	}
+
+	rw.rLockSlow(0, nil)
 }
 
 // TryRLock acquires a shared read lock without waiting, reporting success.
@@ -167,6 +171,10 @@ func (rw *RWMutex) RUnlock() {
 // Lock acquires the exclusive write lock, blocking until available.
 func (rw *RWMutex) Lock() {
 	if rw.st.state.CompareAndSwap(0, rwWriterHeld) {
+		return
+	}
+
+	if rw.spinLock() {
 		return
 	}
 
