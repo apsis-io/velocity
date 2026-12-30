@@ -6,9 +6,9 @@
 
 Go 1.27 concurrency and memory foundations: deterministic ownership and
 multi-cell spans, bounded fan-out, pooling, singleflight coalescing,
-retry/breaker/hedge policies, low-level timed synchronization, and zero-copy
-byte views — built on Go 1.27 generic methods, with a `go vet` analyzer that
-catches leaked handles before the code runs.
+retry/breaker/hedge policies, low-level timed synchronization, zero-copy
+byte views, and directory-fd capabilities — built on Go 1.27 generic methods,
+with a `go vet` analyzer that catches leaked handles before the code runs.
 
 ```sh
 go get github.com/apsis-io/velocity@v0.26.0
@@ -35,7 +35,7 @@ AI/agent-oriented API reference, see [`for_llm.md`](for_llm.md).
 | retry, polling (`RetryUntil`), circuit breaker, or tail-latency hedging | [`resilience`](#resilience) |
 | low-level timed/context locks, named locks, semaphores, `ControlWaitGroup` | [`nexty`](#nexty) |
 | zero-copy read-only (`RO`) and capacity-capped mutable (`RW`) byte views | [`mem`](#mem) |
-| directory-fd capability handles, validated `RelPath`/`Segment`, `openat2`, mount guards | `fdpath` |
+| directory-fd capability handles, validated `RelPath`/`Segment`, `openat2`, mount guards | [`fdpath`](#fdpath) |
 | shared `Drop`, `Clone`, `Result`, `Future`, `Panic`, `ConfigError` | [`traits`](#traits) |
 | allocation-free struct-frame opcode dispatch | [`opcodes` / `opruntime`](#opcodes--opruntime) |
 | static leak checking for borrows, leases, permits, and checkouts | [`analysis` (`velocityvet`)](#static-leak-checking-velocityvet) — separate module |
@@ -368,10 +368,12 @@ when hedge arms are not interchangeable (e.g. peer vs origin).
 Low-level, stdlib-only synchronization primitives (zero channels in the
 implementation; atomic fast paths + condition variables):
 
-- **`Mutex`** & **`TryMutex`**: inline (`Mutex`) or handle-backed (`TryMutex`)
-  locks with `Lock`, `Unlock`, `TryLock`, `LockContext(ctx)`, and
-  `LockTimeout(ctx, d)` (zero timer allocation on the uncontended fast path;
-  respects both parent `ctx` and `d` when contended).
+- **`Mutex`**, **`RWMutex`**, & **`TryMutex`**: inline (`Mutex`, cache-line-padded
+  `RWMutex`) or handle-backed (`TryMutex`) locks with `Lock`, `Unlock`,
+  `TryLock`, `LockContext(ctx)`, and `LockTimeout(ctx, d)` (`RWMutex` adds
+  `RLock`, `RUnlock`, `TryRLock`, `RLockContext`, `RLockTimeout` with a single-`Add`
+  read fast path and writer-starvation prevention; zero timer allocation on the
+  uncontended fast path; respects both parent `ctx` and `d` when contended).
 - **`NamedMutex`**: per-key locks with bounded idle-lock retention.
 - **`OnceMutex`** & **`NamedOnceMutex`**: single-winner critical section where
   waiters block until unlock and receive `false`.
@@ -444,6 +446,65 @@ return published, nil
 
 ---
 
+## fdpath
+
+Directory-fd pinned filesystem operations with no symlink traversal or
+mount-boundary escapes. Linux syscall files are gated with `//go:build linux`;
+`RelPath`/`Segment` and `mountinfo` parsing compile on all platforms. All
+resource cleanup inside `fdpath` runs through `ownership.Scope` (joining close
+errors instead of discarding them), and handle-returning constructors carry
+`//velocity:acquires` for `velocityvet`'s `lostrelease` check.
+
+- **Validated relative paths (`Segment`, `RelPath`)**: immutable, cross-platform
+  types built via `ParseSegment` / `ParseRelPath` / `MustRelPath` / `Join` /
+  `JoinSegments` (`Parent`, `Segments`, `Len`, `IsRoot`, `String`). Rejects
+  leading `/` (`ErrAbsolutePath`), any `..` traversal even when balanced
+  (`ErrTraversal`), invalid segments (`ErrInvalidSegment`), and NUL bytes
+  (`ErrNulByte`).
+- **Capability-typed `DirFd`**: every path-taking method accepts `RelPath`
+  rather than raw strings, configured with typed `OpenFlags` and `OpenOption`
+  (`WithCreate`, `WithNoFollow`, `WithFollowSymlinks`). `O_DIRECTORY | O_CLOEXEC`
+  are always enforced on directory opens (`O_CLOEXEC` on file opens), and
+  `O_NOFOLLOW` is the default everywhere (`WithFollowSymlinks` applies only to
+  top-level `OpenDirFd` and is rejected by `Subdir`/`SubdirOwned` with
+  `ErrSymlinkFollowDisallowed`).
+- **`Dir` & ownership wrappers**: `Open`, `OpenOrCreate`, `RemoveAll`,
+  `OpenFile`, `ReadFile`, `WriteFile`, `TruncateWrite`, `AppendFile`, `Rename`,
+  `RemoveFile`, `RemoveDir`, `Symlink`, `Readlink`, `Link`, `ReadDir`, `Lchown`,
+  `Chmod`, `Mknod`, `Lutimes`, `Lsetxattr`, `Sync`, `MkdirAll`, and `Clean`,
+  plus `*ownership.Owner` constructors (`OpenOwned`, `OpenOrCreateOwned`,
+  `OpenDirOwned`, `OpenFileOwned`, `OpenDirFdOwned`, `SubdirOwned`) for
+  single-run `Close`, `Scope.Own`, `Move`/`IntoShared`, and `Seal`/`Drained`.
+- **`openat2` bounded readers**: `ReadInRootBounded`
+  (`RESOLVE_IN_ROOT | RESOLVE_NO_MAGICLINKS`, pre-5.6 `O_NOFOLLOW` fallback),
+  `ReadRegularFileBounded`, and `ReadRegularFileTail` (`O_PATH` → `fstat`
+  `S_IFREG` → `/proc/self/fd/<n>` reopen, rejecting FIFOs/devices/symlinks with
+  `ErrNotRegularFile` and oversized files with `ErrFileTooLarge`).
+- **Mount safety & `mountinfo`**: `RemoveAll` and `IsMountpoint` compare
+  `STATX_MNT_ID` (catching same-device bind mounts that `st_dev` misses), failing
+  closed with `ErrMountBoundary` or `ErrNoMountID`. `SubmountsUnder`,
+  `ParseMountInfoSubmounts`, and `UnescapeMountField` enumerate submounts
+  deepest-first and return open/scan/close errors.
+
+```go
+root, err := fdpath.OpenDirFdOwned("/var/lib/app", fdpath.WithCreate(0o755))
+if err != nil {
+    return err
+}
+defer root.Release()
+
+rel, err := fdpath.ParseRelPath("state/config.toml")
+if err != nil {
+    return err
+}
+
+err = root.WithRead(func(d *fdpath.DirFd) error {
+    return d.WriteFile(rel, data, 0o644)
+})
+```
+
+---
+
 ## traits
 
 Shared vocabulary across packages:
@@ -472,8 +533,12 @@ modes (effect cap, pass budget, stall, A-B-A oscillation) without clocks.
 - `teleos` — zero-dependency pure engine.
 - `teleos/converge` — wake-driven runtime on `async.Runner`, `dedupe`, and `opruntime`.
 - `teleos/entropy` — deterministic seed-reproducible fault-injection harness.
-- `teleos/brake` — domain-neutral hysteresis + dwell damper for two-state transitions.
-- `teleos/rearm` — level-reconcile helper for ephemeral edge-armed in-process state.
+- `teleos/brake` — domain-neutral hysteresis + dwell damper for two-state
+  transitions (`Policy`, `State[D]`, `Advance[D comparable]`, explicit `none`
+  parameter so callers never assume zero-value means no-op).
+- `teleos/rearm` — level-reconcile helper for ephemeral edge-armed in-process
+  state (`Reconciler[K comparable]`, `Reconcile`, `Run`), with optional
+  `OnArmed` and `OnError(name, consecutiveFailures, err)` hooks.
 
 Full docs: [`teleos/README.md`](teleos/README.md).
 

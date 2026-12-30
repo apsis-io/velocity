@@ -27,7 +27,7 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 ## 2. Hard Invariants (Do Not Violate)
 
 1. **Never pass `nil` `context.Context`** — APIs reject it with `ErrNilContext`.
-2. **Release every `//velocity:acquires` handle on every path** — `velocityvet` (`lostrelease`) statically fails on leaked `*ReadBorrow`, `*WriteBorrow`, `*Lease`, `*SpanLease`, `*OwnSpan*`, `*pool.Checkout`, `*async.Permit`. `velocityvet` (`spanend`) also statically fails on an `xray` span started with `Tracer.Start` that some return path never ends — drop the span entirely (`_, _`) to fire-and-forget, or reach `End()` (or hand the span to something else) on every path; `SetError`/`AddAttrs`/`Context` don't count as ending it.
+2. **Release every `//velocity:acquires` handle on every path** — `velocityvet` (`lostrelease`) statically fails on leaked `*ReadBorrow`, `*WriteBorrow`, `*Lease`, `*SpanLease`, `*OwnSpan*`, `*pool.Checkout`, `*async.Permit`, `*fdpath.Dir`, `*fdpath.DirFd`, and `fdpath`-opened `*os.File`. `velocityvet` (`spanend`) also statically fails on an `xray` span started with `Tracer.Start` that some return path never ends — drop the span entirely (`_, _`) to fire-and-forget, or reach `End()` (or hand the span to something else) on every path; `SetError`/`AddAttrs`/`Context` don't count as ending it.
 3. **Never treat `ownership` borrows as locks**:
    - `Owner.View` / `Mutate` / `Borrow` / `BorrowMut` **never wait**; conflicting access returns `ErrConflict` immediately. (The same method names on `Shards`/`ShardMap` take `ctx` and wait — see §4.)
    - If callers must wait: use `async.Mutex` / `async.RWMutex` / `nexty.Mutex`, or `Owner.MutateAsync` / `ViewAsync` / `Span*` for queued borrows.
@@ -58,6 +58,9 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 | Concurrent comparable-keyed table of **plain values** / TTL cache (no lifecycle) | `focus.Focus[K, V]`, `focus.Memory[K, V]` — **not** for Drop-bearing resources (Invariant 12) |
 | Lightweight spans + Prometheus-style metrics (no deps, no global state) | `xray.Tracer`, `xray.Registry`, `xray.RingSink` |
 | Bounded reusable pool (conns, buffers) | `pool.New` + `pool.Use` / `Get` |
+| Directory-fd pinned filesystem ops, validated `RelPath`/`Segment`, `openat2`, mount guards | `fdpath.OpenDirFd` / `OpenDirFdOwned`, `fdpath.Open` / `OpenOwned`, `ParseRelPath` |
+| Hysteresis + dwell two-state transition damper | `teleos/brake` (`Policy`, `State[D]`, `Advance`) |
+| Periodic level-reconcile for ephemeral edge-armed state | `teleos/rearm` (`Reconciler[K]`, `Reconcile`, `Run`) |
 | Bounded parallel map/foreach/gather/race | `async.New(async.Limited(n))` (`Map`, `ForEach`, `ForEachFuncs`, `Gather`, `Race`, `FirstSuccess`, `ErrGroup`) |
 | Fire-and-forget goroutines with panic safety | `async.Group` (`Go`/`Wait`/`Close`) or `nexty.ControlWaitGroup` |
 | Cancellable mutex / rwmutex / semaphore (with `lostrelease`) | `async.Mutex`, `async.RWMutex`, `async.Semaphore` |
@@ -208,6 +211,7 @@ Zero-dependency observability: W3C trace-context spans and Prometheus-style metr
 ### `nexty`
 
 - `Mutex` (inline, zero-value valid, do not copy after use) & `NewTryMutex()` (handle-backed, copyable): `Lock`, `Unlock`, `TryLock`, `LockContext(ctx)`, `LockTimeout(ctx, d)` (0 allocs uncontended; arms both `ctx` and `d` lazily when contended; returns `context.Cause(ctx)` or `context.DeadlineExceeded`).
+- `RWMutex` (inline, zero-value valid, cache-line-padded, do not copy after use): `RLock`, `RUnlock`, `TryRLock`, `RLockContext(ctx)`, `RLockTimeout(ctx, d)`, `Lock`, `Unlock`, `TryLock`, `LockContext(ctx)`, `LockTimeout(ctx, d)` (single-`Add` read fast path, 0 allocs uncontended, writer-starvation prevention).
 - `NamedMutex` (zero-value valid): `Lock(name)`, `Unlock(name)`, `TryLock`, `LockContext(ctx, name)`, `LockTimeout(ctx, name, d)`.
 - `OnceMutex` / `NamedOnceMutex`: `Lock()` / `LockContext(ctx)` (returns `bool` — true only for winner, error is `context.Cause(ctx)`), `Unlock()`.
 - `NewSemaphore(n)`: `Acquire`, `Release`, `TryAcquire`, `AcquireContext(ctx)`, `AcquireTimeout(ctx, d)`, `Value`.
@@ -237,12 +241,24 @@ Zero-dependency observability: W3C trace-context spans and Prometheus-style metr
 
 ---
 
+### `fdpath`
+
+Directory-fd pinned ops without symlink traversal or mount-boundary escapes. Linux syscall files carry `//go:build linux`; `Segment`/`RelPath` and `mountinfo` parsing compile on all platforms. Internal cleanup uses `ownership.Scope` + `errors.Join` (never discards close errors). Handle-returning constructors carry `//velocity:acquires`.
+
+- **Validated paths (all OSes)**: `Segment` (`ParseSegment`, `String`, `IsZero`), `RelPath` (`ParseRelPath`, `MustRelPath`, `Join`, `JoinSegments`, `Parent`, `Segments`, `Len`, `IsRoot`, `String`). Rejects leading `/` (`ErrAbsolutePath`), any `..` segment even if balanced (`ErrTraversal`), invalid segments (`ErrInvalidSegment`), NUL bytes (`ErrNulByte`), and root passed to file ops (`ErrEmptyPath`).
+- **Capability `DirFd` (Linux)**: `OpenDirFd(path, opts...)` / `OpenDirFdOwned(path, opts...)` / `WrapDirFd(d)` / `Unwrap()`. Options: `WithCreate(mode)`, `WithNoFollow()` (default), `WithFollowSymlinks()` (top-level only; rejected by `Subdir`/`SubdirOwned` with `ErrSymlinkFollowDisallowed`). `O_DIRECTORY | O_CLOEXEC` always enforced on dir opens; `O_CLOEXEC | O_NOFOLLOW` on `OpenFile`. `OpenFlags`: `OpenNoFollow`, `OpenCreate`, `OpenTrunc`, `OpenAppend`, `OpenWriteOnly`, `OpenReadWrite`, `OpenExclusive`. Methods take `RelPath`: `Subdir`, `SubdirOwned`, `OpenFile`, `OpenFileOwned`, `ReadFile`, `WriteFile`, `MkdirAll`, `Rename`, `RemoveFile`, `RemoveDir`, `RemoveAll`, `ReadDir`, `Sync`, `Close`.
+- **`Dir` & ownership wrappers (Linux)**: `Open`, `OpenOrCreate`, `OpenOwned`, `OpenOrCreateOwned`, `(*Dir).OpenDirOwned`, `(*Dir).OpenFileOwned`, `RemoveAll`, `OpenFile`, `ReadFile`, `WriteFile`, `TruncateWrite`, `AppendFile`, `Rename`, `RemoveFile`, `RemoveDir`, `Symlink`, `Readlink`, `Link`, `ReadDir`, `Lchown`, `Chmod`, `Mknod`, `Lutimes`, `Lsetxattr`, `Sync`, `MkdirAll`, `Clean`, `Close`.
+- **`openat2` bounded readers (Linux)**: `ReadInRootBounded(rootDir, relPath, maxBytes)` (`RESOLVE_IN_ROOT | RESOLVE_NO_MAGICLINKS`, pre-5.6 fallback), `ReadRegularFileBounded(path, maxBytes)`, `ReadRegularFileTail(path, maxTailBytes)` (`O_PATH` → `fstat(S_IFREG)` → `/proc/self/fd/<n>` reopen). Sentinels: `ErrNotRegularFile`, `ErrFileTooLarge`.
+- **Mount safety & `mountinfo`**: `IsMountpoint(path) (bool, error)` and `RemoveAll` compare `STATX_MNT_ID` (catching same-device bind mounts); sentinels `ErrMountBoundary`, `ErrNoMountID`. `SubmountsUnder(dir, skipPrefixes...) ([]string, error)`, `ParseMountInfoSubmounts(r, dir, skipPrefixes...) ([]string, error)`, `UnescapeMountField(s) string` (deepest-first, returning open/scan/close errors).
+
+---
+
 ### `traits`, `opcodes`, `opruntime`, `failsafeown`, `teleos`
 
 - **`traits`**: `Drop[T]`, `Clone[T]`, `ComposeDrops`, `ComposeClones`, `Result[R]{Value, Err}`, `NewFuture[R]()` (`Resolve`, `Try`, `Await(ctx)`), `*Panic{Value, Stack}`, `ErrCallbackExit`, `*ConfigError`.
 - **`opcodes` / `opruntime`**: `Instruction{Op, ...}`, `NewTable[Ctx, In, Out]()` (`Register`, `RegisterAtom`), `BindAtom`, `CallAtom`, `Run`.
 - **`failsafeown`**: `Get[T](ctx, exec, fn, hooks)`, `GetWithExecution[T](ctx, exec, fn, hooks)` — releases every `*ownership.Owner[T]` discarded by the `failsafe-go` policy chain.
-- **`teleos`**: `New(Config{Plan []Stage[S, E], MaxEffects, MaxPasses, MaxStalls, Same, EffectKey})` — each `Stage{Name, Check func(S) (bool, []E)}` — → `Engine.Step(obs) Report[S, E]` (`Frontier`/`Want`/`Stage`, terminal `Converged`/`Stalled`/`Oscillating`/`Exhausted` until `Reset`; hold passes wanting no effects don't enter the oscillation window). Combinators `Rule`, `Align`, `Plan`, `Concurrent`, `Chain`, `Diverge`, `Converge`, `DAG`. Runtime: `teleos/converge.New(...)` (Resets after `Converged` — the daemon watch shape). Tests: `teleos/entropy.Run` / `Recover`. Companions: `teleos/brake` (`Policy`, `State[D]`, `Advance`) and `teleos/rearm` (`Reconciler[K]` with `OnArmed`/`OnError` hooks).
+- **`teleos`**: `New(Config{Plan []Stage[S, E], MaxEffects, MaxPasses, MaxStalls, Same, EffectKey})` — each `Stage{Name, Check func(S) (bool, []E)}` — → `Engine.Step(obs) Report[S, E]` (`Frontier`/`Want`/`Stage`, terminal `Converged`/`Stalled`/`Oscillating`/`Exhausted` until `Reset`; hold passes wanting no effects don't enter the oscillation window). Combinators `Rule`, `Align`, `Plan`, `Concurrent`, `Chain`, `Diverge`, `Converge`, `DAG`. Runtime: `teleos/converge.New(...)` (Resets after `Converged` — the daemon watch shape). Tests: `teleos/entropy.Run` / `Recover`. Companions: `teleos/brake` (`Policy{Hysteresis, DwellTicks}`, `State[D]`, `Advance[D comparable](p, st, raw, none) (D, State[D])` — explicit `none`) and `teleos/rearm` (`Reconciler[K comparable]{Name, Desired, Arm, OnArmed, OnError}`, `Reconcile(ctx) (int, error)`, `Run(ctx, interval)`).
 
 ---
 
