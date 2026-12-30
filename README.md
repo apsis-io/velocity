@@ -11,12 +11,13 @@ byte views — built on Go 1.27 generic methods, with a `go vet` analyzer that
 catches leaked handles before the code runs.
 
 ```sh
-go get github.com/apsis-io/velocity@v0.23.0
+go get github.com/apsis-io/velocity@v0.24.0
 ```
 
-**Status: v0.** Requires Go 1.27+. The root module has a single external
-dependency (`github.com/puzpuzpuz/xsync/v4`); `mem`, `nexty`, `traits`,
-`opcodes`, and `opruntime` import only the Go standard library. Design
+**Status: v0.** Requires Go 1.27+. The root module has two external
+dependencies (`github.com/puzpuzpuz/xsync/v4` and `golang.org/x/sys` for
+Linux `fdpath`); `mem`, `nexty`, `traits`, `opcodes`, and `opruntime` import
+only the Go standard library. Design
 rationale and history live in [`docs/decisions.md`](docs/decisions.md). For an
 AI/agent-oriented API reference, see [`for_llm.md`](for_llm.md).
 
@@ -34,6 +35,7 @@ AI/agent-oriented API reference, see [`for_llm.md`](for_llm.md).
 | retry, polling (`RetryUntil`), circuit breaker, or tail-latency hedging | [`resilience`](#resilience) |
 | low-level timed/context locks, named locks, semaphores, `ControlWaitGroup` | [`nexty`](#nexty) |
 | zero-copy read-only (`RO`) and capacity-capped mutable (`RW`) byte views | [`mem`](#mem) |
+| directory-fd capability handles, validated `RelPath`/`Segment`, `openat2`, mount guards | `fdpath` |
 | shared `Drop`, `Clone`, `Result`, `Future`, `Panic`, `ConfigError` | [`traits`](#traits) |
 | allocation-free struct-frame opcode dispatch | [`opcodes` / `opruntime`](#opcodes--opruntime) |
 | static leak checking for borrows, leases, permits, and checkouts | [`analysis` (`velocityvet`)](#static-leak-checking-velocityvet) — separate module |
@@ -157,7 +159,7 @@ handle returned by `Borrow`, `BorrowMut`, `NewLease`, `pool.Get`,
 `dedupe.DoShared`, etc.:
 
 ```sh
-go install github.com/apsis-io/velocity/analysis/cmd/velocityvet@v0.23.0
+go install github.com/apsis-io/velocity/analysis/cmd/velocityvet@v0.24.0
 go vet -vettool=velocityvet ./...
 ```
 
