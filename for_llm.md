@@ -6,7 +6,7 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 
 | Module / Package | Import Path | External Deps | Latest Tag |
 |---|---|---|---|
-| Root module | `github.com/apsis-io/velocity` | `xsync/v4`, `x/sys` (Linux `fdpath`) | `v0.25.0` |
+| Root module | `github.com/apsis-io/velocity` | `xsync/v4`, `x/sys` (Linux `fdpath`) | `v0.26.0` |
 | `fdpath` | `.../velocity/fdpath` | `ownership`, `x/sys/unix` (Linux; `mountinfo`/`RelPath` pure stdlib) | root |
 | `ownership` | `.../velocity/ownership` | `nexty`, `traits` | root |
 | `async` | `.../velocity/async` | `nexty`, `ownership`, `traits` | root |
@@ -19,8 +19,8 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 | `mem` | `.../velocity/mem` | stdlib only | root |
 | `traits` | `.../velocity/traits` | stdlib only | root |
 | `opcodes` / `opruntime` | `.../velocity/opcodes`, `.../opruntime` | stdlib only | root |
-| `analysis` (`velocityvet`) | `github.com/apsis-io/velocity/analysis` | `x/tools` (separate `go.mod`) | `analysis/v0.25.0` |
-| `failsafeown` | `github.com/apsis-io/velocity/failsafeown` | `failsafe-go`, `velocity` | `failsafeown/v0.25.0` |
+| `analysis` (`velocityvet`) | `github.com/apsis-io/velocity/analysis` | `x/tools` (separate `go.mod`) | `analysis/v0.26.0` |
+| `failsafeown` | `github.com/apsis-io/velocity/failsafeown` | `failsafe-go`, `velocity` | `failsafeown/v0.26.0` |
 | `teleos` | `.../velocity/teleos` | stdlib only (`converge` uses root pkgs) | root |
 | `examples` | `.../velocity/examples` | root pkgs (`teleos`, etc.) | root |
 
@@ -242,7 +242,7 @@ Zero-dependency observability: W3C trace-context spans and Prometheus-style metr
 - **`traits`**: `Drop[T]`, `Clone[T]`, `ComposeDrops`, `ComposeClones`, `Result[R]{Value, Err}`, `NewFuture[R]()` (`Resolve`, `Try`, `Await(ctx)`), `*Panic{Value, Stack}`, `ErrCallbackExit`, `*ConfigError`.
 - **`opcodes` / `opruntime`**: `Instruction{Op, ...}`, `NewTable[Ctx, In, Out]()` (`Register`, `RegisterAtom`), `BindAtom`, `CallAtom`, `Run`.
 - **`failsafeown`**: `Get[T](ctx, exec, fn, hooks)`, `GetWithExecution[T](ctx, exec, fn, hooks)` — releases every `*ownership.Owner[T]` discarded by the `failsafe-go` policy chain.
-- **`teleos`**: `New(Config{Plan []Stage[S, E], MaxEffects, MaxPasses, MaxStalls, Same, EffectKey})` — each `Stage{Name, Check func(S) (bool, []E)}` — → `Engine.Step(obs) Report[S, E]` (`Frontier`/`Want`/`Stage`, terminal `Converged`/`Stalled`/`Oscillating`/`Exhausted` until `Reset`; hold passes wanting no effects don't enter the oscillation window). Combinators `Rule`, `Align`, `Plan`, `Concurrent`, `Chain`, `Diverge`, `Converge`, `DAG`. Runtime: `teleos/converge.New(...)` (Resets after `Converged` — the daemon watch shape). Tests: `teleos/entropy.Run` / `Recover`.
+- **`teleos`**: `New(Config{Plan []Stage[S, E], MaxEffects, MaxPasses, MaxStalls, Same, EffectKey})` — each `Stage{Name, Check func(S) (bool, []E)}` — → `Engine.Step(obs) Report[S, E]` (`Frontier`/`Want`/`Stage`, terminal `Converged`/`Stalled`/`Oscillating`/`Exhausted` until `Reset`; hold passes wanting no effects don't enter the oscillation window). Combinators `Rule`, `Align`, `Plan`, `Concurrent`, `Chain`, `Diverge`, `Converge`, `DAG`. Runtime: `teleos/converge.New(...)` (Resets after `Converged` — the daemon watch shape). Tests: `teleos/entropy.Run` / `Recover`. Companions: `teleos/brake` (`Policy`, `State[D]`, `Advance`) and `teleos/rearm` (`Reconciler[K]` with `OnArmed`/`OnError` hooks).
 
 ---
 

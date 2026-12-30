@@ -11,7 +11,7 @@ byte views — built on Go 1.27 generic methods, with a `go vet` analyzer that
 catches leaked handles before the code runs.
 
 ```sh
-go get github.com/apsis-io/velocity@v0.25.0
+go get github.com/apsis-io/velocity@v0.26.0
 ```
 
 **Status: v0.** Requires Go 1.27+. The root module has two external
@@ -159,7 +159,7 @@ handle returned by `Borrow`, `BorrowMut`, `NewLease`, `pool.Get`,
 `dedupe.DoShared`, etc.:
 
 ```sh
-go install github.com/apsis-io/velocity/analysis/cmd/velocityvet@v0.25.0
+go install github.com/apsis-io/velocity/analysis/cmd/velocityvet@v0.26.0
 go vet -vettool=velocityvet ./...
 ```
 
@@ -472,6 +472,8 @@ modes (effect cap, pass budget, stall, A-B-A oscillation) without clocks.
 - `teleos` — zero-dependency pure engine.
 - `teleos/converge` — wake-driven runtime on `async.Runner`, `dedupe`, and `opruntime`.
 - `teleos/entropy` — deterministic seed-reproducible fault-injection harness.
+- `teleos/brake` — domain-neutral hysteresis + dwell damper for two-state transitions.
+- `teleos/rearm` — level-reconcile helper for ephemeral edge-armed in-process state.
 
 Full docs: [`teleos/README.md`](teleos/README.md).
 
