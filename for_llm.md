@@ -21,7 +21,8 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 | `opcodes` / `opruntime` | `.../velocity/opcodes`, `.../opruntime` | stdlib only | root |
 | `analysis` (`velocityvet`) | `github.com/apsis-io/velocity/analysis` | `x/tools` (separate `go.mod`) | `analysis/v0.24.0` |
 | `failsafeown` | `github.com/apsis-io/velocity/failsafeown` | `failsafe-go`, `velocity` | `failsafeown/v0.24.0` |
-| `teleos` | `github.com/apsis-io/velocity/teleos` | stdlib only (`converge` uses `velocity`) | `teleos/v0.24.0` |
+| `teleos` | `.../velocity/teleos` | stdlib only (`converge` uses root pkgs) | root |
+| `examples` | `.../velocity/examples` | root pkgs (`teleos`, etc.) | root |
 
 ## 2. Hard Invariants (Do Not Violate)
 
@@ -325,4 +326,4 @@ if err := world.WithSpanWrite(ctx, footprint, placeBuilding,
 - **Style**: `gofmt` + `golangci-lint` (`wsl_v5` whitespace rules configured in `.golangci.yml`). Always run `just wsl` (or `golangci-lint run --fix ./...`) before committing.
 - **Full check**: `just check` runs `fmt`, `vet` (`GOTOOLCHAIN=go1.27.1` for `staticcheck`), `wsl`, `lint` (`velocityvet`), `test`, `analysis`, `race`, `debug` (`-tags=velocitydebug -race`), and `examples`.
 - **Extra `nexty` CI checks**: `go test -tags=nexty_spin -race -shuffle=on ./nexty/...` and `GOARCH=386 go test -shuffle=on ./nexty/...`.
-- **Submodule release order**: all released modules share the same version `vX.Y.Z`. `just step vX.Y.Z ["summary"]` does the whole sequence and pushes: tag & push root `vX.Y.Z` first (nested bumps resolve it via `GOPROXY=direct`), then bump the nested `go.mod`s that require velocity (`teleos`, `failsafeown`, `benchmarks` — `analysis` doesn't require velocity and is only tagged), verify build + tests, land one bump commit, and tag `analysis/vX.Y.Z`, `teleos/vX.Y.Z`, `failsafeown/vX.Y.Z`. The §5 recipes are pinned by `for_llm_test.go` and the `recipes` package — a release cannot ship a recipe that does not compile, fails `velocityvet`, or drifted from the markdown.
+- **Submodule release order**: all released modules share the same version `vX.Y.Z`. `just step vX.Y.Z ["summary"]` does the whole sequence and pushes: tag & push root `vX.Y.Z` first (nested bumps resolve it via `GOPROXY=direct`), then bump the nested `go.mod`s that require velocity (`failsafeown`, `benchmarks` — `analysis` doesn't require velocity and is only tagged), verify build + tests, land one bump commit, and tag `analysis/vX.Y.Z`, `failsafeown/vX.Y.Z`. The §5 recipes are pinned by `for_llm_test.go` and the `recipes` package — a release cannot ship a recipe that does not compile, fails `velocityvet`, or drifted from the markdown.

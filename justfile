@@ -13,8 +13,6 @@ export GOTOOLCHAIN := "go1.27.5"
 vet:
     go vet ./...
     go -C failsafeown vet ./...
-    go -C teleos vet ./...
-    go -C examples vet ./...
     staticcheck ./...
 
 # Whitespace style, through golangci-lint's bundled wsl_v5. See .golangci.yml:
@@ -32,7 +30,6 @@ wsl:
     (cd failsafeown && golangci-lint run ./...)
     (cd analysis && golangci-lint run ./...)
     (cd benchmarks && golangci-lint run ./...)
-    (cd teleos && golangci-lint run ./...)
 
 # Apply the rules rather than report them. Mechanical, and reviewed as its own
 # commit.
@@ -41,7 +38,6 @@ wsl-fix:
     (cd failsafeown && golangci-lint run --fix ./...)
     (cd analysis && golangci-lint run --fix ./...)
     (cd benchmarks && golangci-lint run --fix ./...)
-    (cd teleos && golangci-lint run --fix ./...)
 
 # Run velocity's own analyzers (lostrelease) as a vet tool over every module.
 lint:
@@ -50,7 +46,6 @@ lint:
     go -C benchmarks vet -vettool="${TMPDIR:-/tmp}/velocityvet" ./...
     go -C analysis test -count=1 ./...
     go -C failsafeown vet -vettool="${TMPDIR:-/tmp}/velocityvet" ./...
-    go -C examples vet -vettool="${TMPDIR:-/tmp}/velocityvet" ./...
 
 analysis:
     go -C analysis vet ./...
@@ -59,14 +54,11 @@ analysis:
 test:
     go test ./...
     go -C failsafeown test ./...
-    go -C teleos test ./...
-    go -C examples test ./...
     go -C benchmarks test ./...
 
 race:
     go test -race ./...
     go -C failsafeown test -race ./...
-    go -C teleos test -race ./...
     go -C benchmarks test -race ./...
 
 # Same combination CI runs — -race AND the tag together. They were separate
@@ -109,7 +101,7 @@ step VERSION SUMMARY="":
     [[ -z "$(git status --porcelain)" ]] || { echo "working tree not clean — commit first" >&2; exit 1; }
     git fetch -q origin
     [[ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ]] || { echo "HEAD is not origin/main — push commits first" >&2; exit 1; }
-    for tag in "$ver" "analysis/$ver" "teleos/$ver" "failsafeown/$ver"; do
+    for tag in "$ver" "analysis/$ver" "failsafeown/$ver"; do
         [[ -z "$(git tag -l "$tag")" ]] || { echo "tag $tag already exists" >&2; exit 1; }
     done
 
@@ -121,24 +113,23 @@ step VERSION SUMMARY="":
     # 2. Bump every nested module that requires velocity onto the fresh tag.
     #    analysis does not require velocity (it only ships the analyzer), so
     #    it is tagged without being bumped.
-    for mod in teleos failsafeown benchmarks examples; do
+    for mod in failsafeown benchmarks; do
         (cd "$mod" && GOPROXY=direct go get github.com/apsis-io/velocity@"$ver" && go mod tidy)
     done
 
     # 3. Verify before anything else is published.
     go build ./...
     go test ./... -count=1
-    go -C teleos test ./... -count=1
     go -C failsafeown test ./... -count=1
     go -C benchmarks vet ./...
 
-    # 4. One bump commit, three nested tags, everything pushed.
-    git add teleos/go.mod teleos/go.sum failsafeown/go.mod failsafeown/go.sum benchmarks/go.mod benchmarks/go.sum examples/go.mod examples/go.sum
-    git commit -m "chore(teleos,failsafeown,benchmarks): bump velocity to $ver"
-    for mod in analysis teleos failsafeown; do
+    # 4. One bump commit, two nested tags, everything pushed.
+    git add failsafeown/go.mod failsafeown/go.sum benchmarks/go.mod benchmarks/go.sum
+    git commit -m "chore(failsafeown,benchmarks): bump velocity to $ver"
+    for mod in analysis failsafeown; do
         git tag -a "$mod/$ver" -m "$msg"
     done
-    git push origin main "analysis/$ver" "teleos/$ver" "failsafeown/$ver"
+    git push origin main "analysis/$ver" "failsafeown/$ver"
 
 # The drift guard is a local instrument: benchmark medians on shared CI
 # runners swing past any meaningful band between consecutive runs, so the

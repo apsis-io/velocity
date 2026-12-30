@@ -9,7 +9,7 @@ on:
     # after v0.4.0 before a consumer noticed. See docs/decisions.md, "The
     # analysis module went unreleased for every library release after
     # v0.4.0".
-    tags: ['v*', 'analysis/v*', 'failsafeown/v*', 'benchmarks/v*', 'teleos/v*']
+    tags: ['v*', 'analysis/v*', 'failsafeown/v*', 'benchmarks/v*']
   pull_request:
   workflow_dispatch:
 
@@ -45,7 +45,6 @@ jobs:
             analysis/go.sum
             benchmarks/go.sum
             failsafeown/go.sum
-            teleos/go.sum
 
       - name: gofmt
         run: |
@@ -60,7 +59,6 @@ jobs:
           go -C analysis vet ./...
           go -C benchmarks vet ./...
           go -C failsafeown vet ./...
-          go -C teleos vet ./...
 
       # staticcheck 2026.2.2 (v0.8.2) reads export data version 5, which is
       # what go1.27.2+ writes — the same format version the workflow pin's
@@ -100,8 +98,6 @@ jobs:
           (cd failsafeown && golangci-lint run ./...)
           (cd analysis && golangci-lint run ./...)
           (cd benchmarks && golangci-lint run ./...)
-          (cd teleos && golangci-lint run ./...)
-          (cd examples && golangci-lint run ./...)
 
       # velocity's own analyzer, over both modules that use the library.
       - name: lostrelease
@@ -112,14 +108,11 @@ jobs:
           go vet -vettool="$VELOCITYVET" ./...
           go -C benchmarks vet -vettool="$VELOCITYVET" ./...
           go -C failsafeown vet -vettool="$VELOCITYVET" ./...
-          go -C examples vet -vettool="$VELOCITYVET" ./...
 
       - name: test
         run: |
           go test ./...
           go -C failsafeown test ./...
-          go -C teleos test ./...
-          go -C examples test ./...
           go -C benchmarks test ./...
 
       # The acquirer-table drift test loads velocity's packages through the
@@ -139,7 +132,6 @@ jobs:
         run: |
           go test -race -count=2 ./...
           go -C failsafeown test -race ./...
-          go -C teleos test -race -count=2 ./...
           go -C benchmarks test -race ./...
 
       # failsafeown pins a released velocity, so its own tests cannot catch a
@@ -150,15 +142,6 @@ jobs:
           go -C failsafeown mod edit -replace github.com/apsis-io/velocity=..
           GOFLAGS=-mod=mod go -C failsafeown test ./...
           git -C failsafeown checkout go.mod
-
-      # teleos pins a released velocity for the same reason failsafeown does;
-      # a working-tree change to async or dedupe that breaks it cannot be
-      # caught by its own tests against the pin.
-      - name: teleos against the working tree
-        run: |
-          go -C teleos mod edit -replace github.com/apsis-io/velocity=..
-          GOFLAGS=-mod=mod go -C teleos test ./...
-          git -C teleos checkout go.mod
 
       # Leak diagnostics for advanced borrows only compile under this tag.
       - name: test -tags=velocitydebug
@@ -171,9 +154,7 @@ jobs:
           GOARCH=386 go test -shuffle=on ./nexty/...
 
       - name: examples
-        run: |
-          go test ./... -run Example
-          go -C teleos test ./... -run Example
+        run: go test ./... -run Example
 
   fuzz:
     runs-on: ubuntu-latest
@@ -215,4 +196,3 @@ jobs:
         run: |
           go test ./... -run '^$' -bench . -benchtime 1x
           go -C benchmarks test ./... -run '^$' -bench . -benchtime 1x
-          go -C teleos test ./... -run '^$' -bench . -benchtime 1x

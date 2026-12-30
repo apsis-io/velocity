@@ -40,8 +40,8 @@ AI/agent-oriented API reference, see [`for_llm.md`](for_llm.md).
 | allocation-free struct-frame opcode dispatch | [`opcodes` / `opruntime`](#opcodes--opruntime) |
 | static leak checking for borrows, leases, permits, and checkouts | [`analysis` (`velocityvet`)](#static-leak-checking-velocityvet) — separate module |
 | `failsafe-go` policies that release discarded `*ownership.Owner[T]` results | [`failsafeown`](#failsafeown) — separate module |
-| level-triggered invariant convergence daemon + entropy test harness | [`teleos`](#teleos) — separate module |
-| worked multi-package scenarios (pipeline, sharded staging, resilient client, reconciler) | [`examples`](examples/) — separate module |
+| level-triggered invariant convergence daemon + entropy test harness | [`teleos`](#teleos) |
+| worked multi-package scenarios (pipeline, sharded staging, resilient client, reconciler) | [`examples`](examples/) |
 
 ### Shared rules
 
@@ -464,9 +464,8 @@ register file.
 
 ## teleos
 
-Separate module ([`teleos/`](teleos/), tagged `teleos/v*`) for level-triggered
-invariant convergence: describe a daemon's desired resting state as pure
-functions `func(S) (done bool, want []E)`, compose with `Plan`, `Concurrent`,
+Level-triggered invariant convergence ([`teleos/`](teleos/)): describe a
+daemon's desired resting state as pure functions `func(S) (done bool, want []E)`, compose with `Plan`, `Concurrent`,
 `Chain` (automatic reverse teardown), `Diverge`, or `DAG`, and bound failure
 modes (effect cap, pass budget, stall, A-B-A oscillation) without clocks.
 
