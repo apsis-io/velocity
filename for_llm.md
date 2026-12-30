@@ -6,7 +6,7 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 
 | Module / Package | Import Path | External Deps | Latest Tag |
 |---|---|---|---|
-| Root module | `github.com/apsis-io/velocity` | `xsync/v4`, `x/sys` (Linux `fdpath`) | `v0.26.0` |
+| Root module | `github.com/apsis-io/velocity` | `xsync/v4`, `x/sys` (Linux `fdpath`) | `v0.27.0` |
 | `fdpath` | `.../velocity/fdpath` | `ownership`, `x/sys/unix` (Linux; `mountinfo`/`RelPath` pure stdlib) | root |
 | `ownership` | `.../velocity/ownership` | `nexty`, `traits` | root |
 | `async` | `.../velocity/async` | `nexty`, `ownership`, `traits` | root |
@@ -19,8 +19,8 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 | `mem` | `.../velocity/mem` | stdlib only | root |
 | `traits` | `.../velocity/traits` | stdlib only | root |
 | `opcodes` / `opruntime` | `.../velocity/opcodes`, `.../opruntime` | stdlib only | root |
-| `analysis` (`velocityvet`) | `github.com/apsis-io/velocity/analysis` | `x/tools` (separate `go.mod`) | `analysis/v0.26.0` |
-| `failsafeown` | `github.com/apsis-io/velocity/failsafeown` | `failsafe-go`, `velocity` | `failsafeown/v0.26.0` |
+| `analysis` (`velocityvet`) | `github.com/apsis-io/velocity/analysis` | `x/tools` (separate `go.mod`) | `analysis/v0.27.0` |
+| `failsafeown` | `github.com/apsis-io/velocity/failsafeown` | `failsafe-go`, `velocity` | `failsafeown/v0.27.0` |
 | `teleos` | `.../velocity/teleos` | stdlib only (`converge` uses root pkgs) | root |
 | `examples` | `.../velocity/examples` | root pkgs (`teleos`, etc.) | root |
 
@@ -55,7 +55,7 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 | Read-only published value (enforced by type) | `ownership.NewFrozen` / `Owner.Freeze` (pair `Frozen[mem.RO]` for bytes) |
 | Reference-counted shared mutable/readable value | `ownership.NewShared` / `Owner.IntoShared` |
 | Coordinated multi-cell locking / staged pipeline | `ownership.Shards`, `ShardMap`, `NewSpan`, `OwnSpan*` |
-| Concurrent comparable-keyed table of **plain values** / TTL cache (no lifecycle) | `focus.Focus[K, V]`, `focus.Memory[K, V]` — **not** for Drop-bearing resources (Invariant 12) |
+| Concurrent comparable-keyed table of **plain values** / TTL + LRU cache (no lifecycle) | `focus.Focus[K, V]`, `focus.Memory[K, V]` — **not** for Drop-bearing resources (Invariant 12) |
 | Lightweight spans + Prometheus-style metrics (no deps, no global state) | `xray.Tracer`, `xray.Registry`, `xray.RingSink` |
 | Bounded reusable pool (conns, buffers) | `pool.New` + `pool.Use` / `Get` |
 | Directory-fd pinned filesystem ops, validated `RelPath`/`Segment`, `openat2`, mount guards | `fdpath.OpenDirFd` / `OpenDirFdOwned`, `fdpath.Open` / `OpenOwned`, `ParseRelPath` |
@@ -181,7 +181,7 @@ Concurrent table of **plain values** keyed by any comparable type, over `xsync.M
 - `Update(key K, fn func(cur V, ok bool) V) V` — unconditional store (no identity short-circuit; in-place appends are never dropped).
 - `Mutate(key K, fn func(cur V, ok bool) (V, bool)) (actual V, ok bool)` — `fn` returns `(newValue, keep)`; `keep=false` deletes. Returns the value now in the map, or **the removed previous value** when `fn` deleted one (`ok=false`) — release Drop-bearing resources from that value *after* `Mutate` returns, never inside `fn`.
 - `Range(fn func(key K, v V))` / `All() iter.Seq2[K, V]` (break/return stop it) / `Clear()` / `Len() int`.
-- `focus.Memory[K, V]`: same shape plus TTL — `NewMemory[K, V](ttl)`, `NewMemoryWithCap[K, V](ttl, sizeHint)`, `Set` starts the TTL, expired entries are deleted on `Get` and skipped by `Range`/`All` (lazy expiry, no sweeper), `SetClock(func() time.Time)` for tests.
+- `focus.Memory[K, V]`: same shape plus optional TTL and optional bounded LRU — `NewMemory[K, V](ttl, opts...)`, `NewMemoryWithCap[K, V](ttl, sizeHint)`, `WithLRU(maxEntries)`, `WithSizeHint(sizeHint)`, `Set` / `SetWithTTL`, `SetOnEvict(func(key, v))` (runs outside lock on LRU eviction and lazy expiry), `SetClock(func() time.Time)` for tests. Without `WithLRU` it uses lock-free `xsync.Map`; with `WithLRU` it maintains an O(1) LRU list under `nexty.Mutex`. Expired entries are deleted on `Get` and skipped by `Range`/`All` (lazy expiry, no sweeper).
 
 ### `xray`
 
