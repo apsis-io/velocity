@@ -6,7 +6,7 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 
 | Module / Package | Import Path | External Deps | Latest Tag |
 |---|---|---|---|
-| Root module | `github.com/apsis-io/velocity` | `xsync/v4`, `x/sys` (Linux `fdpath`) | `v0.24.0` |
+| Root module | `github.com/apsis-io/velocity` | `xsync/v4`, `x/sys` (Linux `fdpath`) | `v0.25.0` |
 | `fdpath` | `.../velocity/fdpath` | `ownership`, `x/sys/unix` (Linux; `mountinfo`/`RelPath` pure stdlib) | root |
 | `ownership` | `.../velocity/ownership` | `nexty`, `traits` | root |
 | `async` | `.../velocity/async` | `nexty`, `ownership`, `traits` | root |
@@ -19,8 +19,8 @@ Concise, exact API and invariant reference for `github.com/apsis-io/velocity` (G
 | `mem` | `.../velocity/mem` | stdlib only | root |
 | `traits` | `.../velocity/traits` | stdlib only | root |
 | `opcodes` / `opruntime` | `.../velocity/opcodes`, `.../opruntime` | stdlib only | root |
-| `analysis` (`velocityvet`) | `github.com/apsis-io/velocity/analysis` | `x/tools` (separate `go.mod`) | `analysis/v0.24.0` |
-| `failsafeown` | `github.com/apsis-io/velocity/failsafeown` | `failsafe-go`, `velocity` | `failsafeown/v0.24.0` |
+| `analysis` (`velocityvet`) | `github.com/apsis-io/velocity/analysis` | `x/tools` (separate `go.mod`) | `analysis/v0.25.0` |
+| `failsafeown` | `github.com/apsis-io/velocity/failsafeown` | `failsafe-go`, `velocity` | `failsafeown/v0.25.0` |
 | `teleos` | `.../velocity/teleos` | stdlib only (`converge` uses root pkgs) | root |
 | `examples` | `.../velocity/examples` | root pkgs (`teleos`, etc.) | root |
 
